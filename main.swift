@@ -1,50 +1,61 @@
-// ScheinAus – täuscht ein Herunterfahren und einen Neustart vor.
+// PokerFace – your Mac pretends to shut down, then pretends to boot.
 //
-// Ablauf nach „Aktivieren“:
-//   1. Bildschirm blendet auf Schwarz (wie beim Ausschalten), Ton stumm.
-//   2. Nach kurzer Zeit geht der Mac in den Ruhezustand (oder du klappst ihn zu).
-//   3. Beim nächsten Aufwecken (Deckel auf, Taste, Power-Knopf):
-//      schwarz → Apple-Logo mit Ladebalken → echter Sperrbildschirm.
-//   4. Danach ist der Modus automatisch wieder aus (gilt immer nur einmal).
+// After "Fake Shutdown":
+//   1. The screen fades to black (like shutting down) and sound is muted.
+//   2. Shortly after, the Mac goes to sleep (or you just close the lid).
+//   3. On the next wake (lid open, key press, power button):
+//      black → Apple logo with progress bar → the real lock screen.
+//   4. The mode then switches itself off (it only ever applies once).
 //
-// Abbrechen, solange der Bildschirm schwarz ist (vor dem Ruhezustand):
-//   Control + Option gleichzeitig 3 Sekunden gedrückt halten.
-// Startanimation überspringen (direkt zum Sperrbildschirm):
-//   2× Escape oder Doppelklick in die linke obere Ecke.
+// Cancel while the screen is black (before sleep):
+//   hold Control + Option together for 3 seconds.
+// Skip the boot animation (straight to the lock screen):
+//   press Escape twice, or double-click in the top-left corner.
 //
-// Dokumentation: README.md und docs/ARCHITEKTUR.md
+// Documentation: README.md and docs/ARCHITECTURE.md
 
 import AppKit
 
-// MARK: - Einstellungen
+// MARK: - Settings
 
 enum Config {
-    /// Wie lange das Ausblenden auf Schwarz dauert.
+    /// Duration of the fade to black.
     static let fadeToBlack: TimeInterval = 1.2
-    /// Wartezeit auf Schwarz, bevor der Mac von selbst schlafen geht.
+    /// Time spent on black before the Mac goes to sleep by itself.
     static let sleepDelay: TimeInterval = 2.5
-    /// Schwarz nach dem Aufwecken, bevor das Logo erscheint.
+    /// Black after waking, before the logo appears.
     static let blackBeforeLogo: TimeInterval = 1.8
-    /// Ladebalken: (Sekunden seit Logo, Fortschritt 0…1). Stockt bewusst wie echt.
+    /// Progress bar: (seconds since logo, progress 0…1). Stalls on purpose, like the real thing.
     static let progressKeyframes: [(TimeInterval, Double)] = [
         (0.0, 0.00), (1.0, 0.00), (2.6, 0.16), (4.0, 0.27), (5.5, 0.31),
         (7.2, 0.55), (8.6, 0.62), (10.4, 0.86), (11.6, 0.94), (12.6, 1.00),
     ]
-    /// Ab wann (Sekunden seit Logo) der Balken sichtbar ist.
+    /// When (seconds since logo) the progress bar becomes visible.
     static let barAppearsAt: TimeInterval = 0.6
     static let holdAfterFull: TimeInterval = 0.7
-    /// Schwarz zwischen Logo und Anmeldebildschirm.
+    /// Black between the logo and the login screen.
     static let blackBeforeLogin: TimeInterval = 1.1
     static let revealFade: TimeInterval = 0.9
-    /// Geheimer Abbruch: so lange Control + Option halten.
+    /// Secret cancel: how long to hold Control + Option.
     static let secretHold: TimeInterval = 3.0
-    /// Startanimation überspringen: zweimal Escape innerhalb dieser Zeit.
+    /// Skip the boot animation: two Escape presses within this time.
     static let doubleEscapeWindow: TimeInterval = 0.7
-    /// Größe der Ecke (links oben) für den Doppelklick-Abbruch, in Punkten.
+    /// Size of the top-left corner for the double-click skip, in points.
     static let cornerSize: CGFloat = 150
 }
 
-// MARK: - Hilfsfunktionen
+// MARK: - Localization (English, German)
+
+enum L10n {
+    private static let german = Locale.preferredLanguages.first?.hasPrefix("de") ?? false
+    private static func t(_ en: String, _ de: String) -> String { german ? de : en }
+
+    static let fakeShutdown = t("Fake Shutdown", "Ausschalten vortäuschen")
+    static let testBoot = t("Test: Boot Animation over Lock Screen", "Test: Startanimation über Sperrbildschirm")
+    static let quit = t("Quit PokerFace", "PokerFace beenden")
+}
+
+// MARK: - Helpers
 
 enum Audio {
     @discardableResult
@@ -57,12 +68,12 @@ enum Audio {
 }
 
 enum System {
-    /// Sperrt den Bildschirm sofort (gleiche Funktion wie Ctrl+Cmd+Q).
+    /// Locks the screen immediately (same function as Ctrl+Cmd+Q).
     static func lockScreen() {
         typealias LockFn = @convention(c) () -> Int32
         guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
               let symbol = dlsym(handle, "SACLockScreenImmediate") else {
-            NSLog("ScheinAus: SACLockScreenImmediate nicht gefunden")
+            NSLog("PokerFace: SACLockScreenImmediate not found")
             return
         }
         _ = unsafeBitCast(symbol, to: LockFn.self)()
@@ -76,12 +87,15 @@ enum System {
     }
 }
 
-// MARK: - Boot-Bildschirm
+// MARK: - Boot screen
 
 final class BootView: NSView {
     var showLogo = false { didSet { needsDisplay = true } }
     var showBar = false { didSet { needsDisplay = true } }
     var progress: Double = 0 { didSet { needsDisplay = true } }
+
+    /// Double-click in the top-left corner (fallback when the keyboard belongs to the lock screen).
+    var onCornerDoubleClick: (() -> Void)?
 
     private static let blankCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
 
@@ -97,9 +111,6 @@ final class BootView: NSView {
             return true
         }
     }()
-
-    /// Doppelklick in die linke obere Ecke (Ersatz, falls die Tastatur gesperrt ist).
-    var onCornerDoubleClick: (() -> Void)?
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: Self.blankCursor) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -149,7 +160,7 @@ final class CoverWindow: NSWindow {
         bootView = BootView(frame: NSRect(origin: .zero, size: screen.frame.size))
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         setFrame(screen.frame, display: false)
-        // Eine Stufe über dem Sperrbildschirm, damit die Animation ihn verdeckt.
+        // One level above the lock screen so the animation covers it.
         level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
         backgroundColor = .black
         isOpaque = true
@@ -184,31 +195,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "moon.zzz", accessibilityDescription: "ScheinAus")
+        statusItem.button?.image = NSImage(systemSymbolName: "suit.spade", accessibilityDescription: "PokerFace")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Ausschalten vortäuschen", action: #selector(activate), keyEquivalent: "")
-        menu.addItem(withTitle: "Test: Startanimation über Sperrbildschirm", action: #selector(testBoot), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.fakeShutdown, action: #selector(activate), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L10n.testBoot, action: #selector(testBoot), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "ScheinAus beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.items.forEach { $0.target = $0.action == #selector(NSApplication.terminate(_:)) ? nil : self }
+        menu.addItem(withTitle: L10n.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
 
-    /// scheinaus://aktivieren  oder  scheinaus://test  (z. B. aus der Kurzbefehle-App)
+    /// pokerface://activate  or  pokerface://test  (e.g. from the Shortcuts app)
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
               let host = URL(string: s)?.host?.lowercased() else { return }
         switch host {
-        case "aktivieren", "activate": activate()
+        case "activate", "aktivieren": activate()
         case "test": testBoot()
         default: break
         }
     }
 
-    // MARK: Ablauf
+    // MARK: Flow
 
     @objc func activate() {
         guard phase == .idle else { return }
@@ -222,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + Config.fadeToBlack + Config.sleepDelay, execute: work)
     }
 
-    /// Zeigt die Startanimation sofort über dem gesperrten Bildschirm – ohne Ruhezustand.
+    /// Plays the boot animation right away over the locked screen – without sleeping.
     @objc func testBoot() {
         guard phase == .idle else { return }
         enterCover(fadeIn: 0.3)
@@ -236,14 +246,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startBoot() {
         phase = .booting
         sleepWork?.cancel()
-        removeSecretCancel()
+        removeMonitors()
         windows.forEach {
             $0.alphaValue = 1
             $0.orderFrontRegardless()
             $0.bootView.onCornerDoubleClick = { [weak self] in self?.skipBoot() }
         }
         installEscapeSkip()
-        // Echten Sperrbildschirm darunter aktivieren (falls nicht schon gesperrt).
+        // Put the real lock screen underneath (unless it is already locked).
         System.lockScreen()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + Config.blackBeforeLogo) { [self] in
@@ -274,28 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Bricht die Startanimation ab und zeigt sofort den Sperrbildschirm.
+    /// Cancels the boot animation and reveals the lock screen right away.
     private func skipBoot() {
         guard phase == .booting else { return }
         leaveCover(fadeOut: 0.3)
-    }
-
-    private func installEscapeSkip() {
-        var lastEscape = Date.distantPast
-        let handler: (NSEvent) -> Void = { [weak self] event in
-            guard event.keyCode == 53 else { return } // Escape
-            let now = Date()
-            if now.timeIntervalSince(lastEscape) <= Config.doubleEscapeWindow {
-                self?.skipBoot()
-            }
-            lastEscape = now
-        }
-        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { handler($0); return nil }) {
-            monitors.append(m)
-        }
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) {
-            monitors.append(m)
-        }
     }
 
     private static func progress(at t: TimeInterval) -> Double {
@@ -304,13 +296,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for i in 1..<k.count where t <= k[i].0 {
             let (t0, p0) = k[i - 1], (t1, p1) = k[i]
             let x = (t - t0) / (t1 - t0)
-            let eased = x * x * (3 - 2 * x)
+            let eased = x * x * (3 - 2 * x) // smoothstep
             return p0 + (p1 - p0) * eased
         }
         return k.last!.1
     }
 
-    // MARK: Abdeckung
+    // MARK: Cover
 
     private func enterCover(fadeIn: TimeInterval) {
         wasMuted = Audio.isMuted()
@@ -335,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func leaveCover(fadeOut: TimeInterval) {
         bootTimer?.invalidate()
         sleepWork?.cancel()
-        removeSecretCancel()
+        removeMonitors()
         let closing = windows
         windows = []
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -350,8 +342,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         phase = .idle
     }
 
-    // MARK: Geheimer Abbruch (Control + Option halten)
+    // MARK: Event monitors
 
+    /// Secret cancel before sleep: hold Control + Option.
     private func installSecretCancel() {
         let handler: (NSEvent) -> Void = { [weak self] event in
             guard let self else { return }
@@ -376,7 +369,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func removeSecretCancel() {
+    /// Skip during the boot animation: press Escape twice.
+    private func installEscapeSkip() {
+        var lastEscape = Date.distantPast
+        let handler: (NSEvent) -> Void = { [weak self] event in
+            guard event.keyCode == 53 else { return } // Escape
+            let now = Date()
+            if now.timeIntervalSince(lastEscape) <= Config.doubleEscapeWindow {
+                self?.skipBoot()
+            }
+            lastEscape = now
+        }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { handler($0); return nil }) {
+            monitors.append(m)
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) {
+            monitors.append(m)
+        }
+    }
+
+    private func removeMonitors() {
         holdTimer?.invalidate()
         holdTimer = nil
         monitors.forEach(NSEvent.removeMonitor)
@@ -384,8 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// MARK: - Vorschau als PNG (nur zum Prüfen des Aussehens)
-//   ScheinAus --render ausgabe.png 1470 956 0.4
+// MARK: - PNG preview (only for checking the look)
+//   PokerFace --render out.png [width] [height] [progress]
 
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--render" {
     let args = CommandLine.arguments

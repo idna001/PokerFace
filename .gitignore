@@ -1,5 +1,5 @@
-# Build-Ergebnis
-ScheinAus.app/
+# Build output
+*.app/
 *.png
 !docs/screenshots/*.png
 

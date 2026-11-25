@@ -1,17 +1,27 @@
-# Änderungen
+# Changelog
 
-Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/). Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unveröffentlicht]
+## [Unreleased]
+
+## [1.1.0] – 2026-11-25
+
+### Changed
+- Renamed from ScheinAus to **PokerFace**. This changes the app name, bundle identifier (`io.github.idna001.pokerface`) and URL scheme (`pokerface://activate`, `pokerface://test`).
+- Menu bar icon is now a spade.
+- README, documentation and code comments are now in English.
+
+### Added
+- Menu titles in English and German, chosen by the system language.
 
 ## [1.0.0] – 2026-11-25
 
-### Neu
-- Menüleisten-App mit „Ausschalten vortäuschen“ und Test-Modus
-- Ausblenden auf Schwarz, Kiosk-Modus, Ton stumm, automatischer Ruhezustand
-- Vorgetäuschter Start nach dem Aufwecken: Apple-Logo, realistisch stockender Ladebalken, dann echter Sperrbildschirm
-- Geheimer Abbruch vor dem Ruhezustand: Control + Option 3 s halten
-- Animation überspringen: 2× Escape oder Doppelklick in die linke obere Ecke
-- URL-Schema `scheinaus://aktivieren` und `scheinaus://test` (z. B. für Kurzbefehle)
-- `--render` zum Erzeugen einer PNG-Vorschau des Startbildschirms
-- Build-Skript ohne Xcode-Projekt
+### Added
+- Menu bar app with **Fake Shutdown** and a test mode
+- Fade to black, kiosk mode, muted sound, automatic sleep
+- Fake boot after waking: Apple logo, realistically stalling progress bar, then the real lock screen
+- Secret cancel before sleep: hold Control + Option for 3 s
+- Skip the animation: press Escape twice, or double-click in the top-left corner
+- URL scheme for use from the Shortcuts app
+- `--render` to create a PNG preview of the boot screen
+- Build script, no Xcode project needed
