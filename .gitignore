@@ -1,0 +1,7 @@
+# Build-Ergebnis
+ScheinAus.app/
+*.png
+!docs/screenshots/*.png
+
+# macOS
+.DS_Store
