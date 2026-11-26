@@ -4,6 +4,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] – 2026-11-26
+
+### Added
+- **Intercept Shut Down & Restart:** while armed, the real Apple menu dialog is caught (click on Shut Down / Restart, Return, or the 60-second countdown). PokerFace cancels it and fakes the shutdown or restart instead. Needs Accessibility access, switches itself off after one use.
+- Fake restart: the boot animation plays right away, without sleep (`pokerface://restart`).
+- Apps are hidden one by one during the fake shutdown and reappear after signing in, following the dialog's "Reopen windows" checkbox.
+- App icon: an ace of spades on green poker felt, drawn by `tools/make-icon.swift`.
+- `pokerface://intercept` to arm interception from Shortcuts.
+
+### Changed
+- Menu bar spade is filled while interception is armed.
+- Cancelling with Control + Option also brings the hidden apps back.
+
 ## [1.1.0] – 2026-11-25
 
 ### Changed

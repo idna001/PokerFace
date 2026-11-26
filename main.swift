@@ -1,11 +1,18 @@
 // PokerFace – your Mac pretends to shut down, then pretends to boot.
 //
-// After "Fake Shutdown":
-//   1. The screen fades to black (like shutting down) and sound is muted.
-//   2. Shortly after, the Mac goes to sleep (or you just close the lid).
-//   3. On the next wake (lid open, key press, power button):
-//      black → Apple logo with progress bar → the real lock screen.
-//   4. The mode then switches itself off (it only ever applies once).
+// Two ways in:
+//   • Menu bar ♠︎ → "Fake Shutdown Now"
+//   • Menu bar ♠︎ → "Intercept Shut Down & Restart" (armed), then use the normal
+//     Apple menu → Shut Down… / Restart… and confirm the real macOS dialog.
+//     Instead of powering off, PokerFace takes over.
+//
+// What happens then:
+//   1. All apps disappear one by one (they are only hidden), the screen fades to black,
+//      sound is muted.
+//   2. Shut down: the Mac goes to sleep. Restart: it "boots" again right away.
+//   3. On the next wake: black → Apple logo with progress bar → the real lock screen.
+//   4. After you sign in, the apps come back (if "Reopen windows" was ticked).
+//   The mode only ever applies once.
 //
 // Cancel while the screen is black (before sleep):
 //   hold Control + Option together for 3 seconds.
@@ -15,14 +22,23 @@
 // Documentation: README.md and docs/ARCHITECTURE.md
 
 import AppKit
+import ApplicationServices
 
 // MARK: - Settings
 
 enum Config {
+    /// Delay between hiding two apps during the fake shutdown.
+    static let appHideInterval: TimeInterval = 0.12
+    /// Upper limit for hiding all apps, however many are open.
+    static let maxHideDuration: TimeInterval = 2.0
+    /// Delay between showing two apps again after signing in.
+    static let appRestoreInterval: TimeInterval = 0.15
     /// Duration of the fade to black.
     static let fadeToBlack: TimeInterval = 1.2
     /// Time spent on black before the Mac goes to sleep by itself.
     static let sleepDelay: TimeInterval = 2.5
+    /// Fake restart: time on black before the boot animation starts.
+    static let restartBlack: TimeInterval = 2.5
     /// Black after waking, before the logo appears.
     static let blackBeforeLogo: TimeInterval = 1.8
     /// Progress bar: (seconds since logo, progress 0…1). Stalls on purpose, like the real thing.
@@ -42,6 +58,10 @@ enum Config {
     static let doubleEscapeWindow: TimeInterval = 0.7
     /// Size of the top-left corner for the double-click skip, in points.
     static let cornerSize: CGFloat = 150
+    /// Interception switches itself off after it was used once.
+    static let interceptOnce = true
+    /// macOS shuts down by itself 60 s after the dialog appears. Take over just before that.
+    static let autoConfirmAfter: TimeInterval = 57
 }
 
 // MARK: - Localization (English, German)
@@ -50,9 +70,17 @@ enum L10n {
     private static let german = Locale.preferredLanguages.first?.hasPrefix("de") ?? false
     private static func t(_ en: String, _ de: String) -> String { german ? de : en }
 
-    static let fakeShutdown = t("Fake Shutdown", "Ausschalten vortäuschen")
+    static let fakeShutdown = t("Fake Shutdown Now", "Ausschalten jetzt vortäuschen")
+    static let intercept = t("Intercept Shut Down & Restart", "Ausschalten & Neustart abfangen")
     static let testBoot = t("Test: Boot Animation over Lock Screen", "Test: Startanimation über Sperrbildschirm")
     static let quit = t("Quit PokerFace", "PokerFace beenden")
+    static let needsAccessTitle = t("PokerFace needs Accessibility access",
+                                    "PokerFace braucht Zugriff auf die Bedienungshilfen")
+    static let needsAccessText = t(
+        "To catch Shut Down and Restart in the Apple menu, allow PokerFace under System Settings → Privacy & Security → Accessibility. Then switch the option on again.",
+        "Damit PokerFace „Ausschalten“ und „Neustart“ im Apple-Menü abfangen kann, erlaube PokerFace unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen. Danach die Option erneut einschalten.")
+    static let openSettings = t("Open System Settings", "Systemeinstellungen öffnen")
+    static let cancel = t("Cancel", "Abbrechen")
 }
 
 // MARK: - Helpers
@@ -84,6 +112,222 @@ enum System {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         p.arguments = ["sleepnow"]
         try? p.run()
+    }
+}
+
+/// Small wrappers around the Accessibility C API.
+enum AX {
+    static func value(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success ? v : nil
+    }
+    static func string(_ el: AXUIElement, _ attr: String) -> String? { value(el, attr) as? String }
+    static func element(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
+        guard let v = value(el, attr), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+    static func elements(_ el: AXUIElement, _ attr: String) -> [AXUIElement] {
+        guard let list = value(el, attr) as? [AnyObject] else { return [] }
+        return list.compactMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    }
+    static func descendants(_ el: AXUIElement, depth: Int = 6) -> [AXUIElement] {
+        guard depth > 0 else { return [] }
+        let kids = elements(el, kAXChildrenAttribute)
+        return kids + kids.flatMap { descendants($0, depth: depth - 1) }
+    }
+    static func pid(_ el: AXUIElement) -> pid_t {
+        var p: pid_t = 0
+        AXUIElementGetPid(el, &p)
+        return p
+    }
+    static func role(_ el: AXUIElement) -> String? { string(el, kAXRoleAttribute) }
+    static func title(_ el: AXUIElement) -> String? { string(el, kAXTitleAttribute) }
+    static func press(_ el: AXUIElement) { AXUIElementPerformAction(el, kAXPressAction as CFString) }
+}
+
+// MARK: - Catching the real Shut Down / Restart dialog
+
+enum PowerAction { case shutDown, restart }
+
+/// Watches the macOS "Are you sure you want to shut down / restart?" dialog (owned by
+/// loginwindow). When its Shut Down or Restart button is clicked, Return is pressed, or
+/// the 60-second countdown is about to run out, the event is swallowed, the dialog is
+/// cancelled and `onIntercept` is called instead.
+final class ShutdownInterceptor {
+    /// Called on the main thread with the requested action and whether
+    /// "Reopen windows when logging back in" was ticked.
+    var onIntercept: ((PowerAction, Bool) -> Void)?
+    private(set) var isRunning = false
+
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var pollTimer: Timer?
+    private var dialogVisible = false
+    private var dialogSince: Date?
+    private var swallowMouseUp = false
+    private var triggered = false
+
+    private static let shutDownTitles: Set = ["ausschalten", "shut down", "herunterfahren"]
+    private static let restartTitles: Set = ["neustart", "neu starten", "neustarten", "restart"]
+    private static let cancelTitles: Set = ["abbrechen", "cancel"]
+
+    static func isTrusted(prompt: Bool) -> Bool {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
+    }
+
+    func start() -> Bool {
+        guard !isRunning else { return true }
+        let mask: CGEventMask = (1 << CGEventType.leftMouseDown.rawValue)
+            | (1 << CGEventType.leftMouseUp.rawValue)
+            | (1 << CGEventType.keyDown.rawValue)
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                let interceptor = Unmanaged<ShutdownInterceptor>.fromOpaque(refcon!).takeUnretainedValue()
+                return interceptor.handle(type, event)
+            },
+            userInfo: me) else { return false }
+        self.tap = tap
+        source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+        triggered = false
+        isRunning = true
+        return true
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        pollTimer?.invalidate()
+        pollTimer = nil
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        tap = nil
+        source = nil
+        dialogVisible = false
+        dialogSince = nil
+        swallowMouseUp = false
+        isRunning = false
+    }
+
+    // MARK: Events
+
+    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        switch type {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        case .leftMouseDown where dialogVisible && !triggered:
+            if let (button, action) = powerButton(at: event.location) {
+                swallowMouseUp = true
+                intercept(action, window: AX.element(button, kAXWindowAttribute))
+                return nil
+            }
+        case .leftMouseUp where swallowMouseUp:
+            swallowMouseUp = false
+            return nil
+        case .keyDown where dialogVisible && !triggered:
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            if code == 36 || code == 76, // Return, Enter
+               let dialog = findDialog(), let action = dialog.defaultAction {
+                intercept(action, window: dialog.window)
+                return nil
+            }
+        default:
+            break
+        }
+        return Unmanaged.passUnretained(event)
+    }
+
+    private func poll() {
+        guard !triggered else { return }
+        guard let dialog = findDialog() else {
+            dialogVisible = false
+            dialogSince = nil
+            return
+        }
+        dialogVisible = true
+        guard let action = dialog.defaultAction else { dialogSince = nil; return }
+        let since = dialogSince ?? Date()
+        dialogSince = since
+        if Date().timeIntervalSince(since) >= Config.autoConfirmAfter {
+            intercept(action, window: dialog.window)
+        }
+    }
+
+    private func intercept(_ action: PowerAction, window: AXUIElement?) {
+        guard !triggered else { return }
+        triggered = true
+        // Leave the event tap callback quickly; talk to loginwindow afterwards.
+        DispatchQueue.main.async { [self] in
+            var reopen = true
+            if let window {
+                let all = AX.descendants(window)
+                if let box = all.first(where: { AX.role($0) == kAXCheckBoxRole }),
+                   let value = AX.value(box, kAXValueAttribute) as? NSNumber {
+                    reopen = value.boolValue
+                }
+                let cancel = AX.element(window, kAXCancelButtonAttribute)
+                    ?? all.first { Self.cancelTitles.contains(Self.normalized(AX.title($0))) }
+                if let cancel { AX.press(cancel) }
+            }
+            onIntercept?(action, reopen)
+        }
+    }
+
+    // MARK: Finding the dialog
+
+    private var loginwindowPID: pid_t? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.loginwindow").first?.processIdentifier
+    }
+
+    private static func normalized(_ title: String?) -> String {
+        (title ?? "").replacingOccurrences(of: "…", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func action(for title: String?) -> PowerAction? {
+        let t = normalized(title)
+        if shutDownTitles.contains(t) { return .shutDown }
+        if restartTitles.contains(t) { return .restart }
+        return nil
+    }
+
+    /// A loginwindow window with a Shut Down or Restart button, plus what its default button does.
+    private func findDialog() -> (window: AXUIElement, defaultAction: PowerAction?)? {
+        guard let pid = loginwindowPID else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        for window in AX.elements(app, kAXWindowsAttribute) {
+            let defaultAction = AX.element(window, kAXDefaultButtonAttribute).flatMap { Self.action(for: AX.title($0)) }
+            if defaultAction != nil { return (window, defaultAction) }
+            let hasPowerButton = AX.descendants(window).contains {
+                AX.role($0) == kAXButtonRole && Self.action(for: AX.title($0)) != nil
+            }
+            if hasPowerButton { return (window, nil) }
+        }
+        return nil
+    }
+
+    /// The loginwindow Shut Down / Restart button under the mouse, if any.
+    private func powerButton(at point: CGPoint) -> (AXUIElement, PowerAction)? {
+        guard let pid = loginwindowPID else { return nil }
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.25)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success,
+              var current = hit, AX.pid(current) == pid else { return nil }
+        for _ in 0..<3 {
+            if AX.role(current) == kAXButtonRole, let action = Self.action(for: AX.title(current)) {
+                return (current, action)
+            }
+            guard let parent = AX.element(current, kAXParentAttribute) else { break }
+            current = parent
+        }
+        return nil
     }
 }
 
@@ -176,16 +420,22 @@ final class CoverWindow: NSWindow {
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    enum Phase { case idle, armed, booting }
+    enum Phase { case idle, shuttingDown, armed, booting }
 
     private var phase = Phase.idle
     private var statusItem: NSStatusItem!
+    private var interceptItem: NSMenuItem!
+    private let interceptor = ShutdownInterceptor()
     private var windows: [CoverWindow] = []
     private var wasMuted = false
     private var monitors: [Any] = []
     private var holdTimer: Timer?
     private var bootTimer: Timer?
     private var sleepWork: DispatchWorkItem?
+    /// Apps hidden by the fake shutdown, in the order they were hidden.
+    private var hiddenApps: [NSRunningApplication] = []
+    /// Show the hidden apps again after the next unlock.
+    private var restoreAfterUnlock = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSAppleEventManager.shared().setEventHandler(
@@ -195,48 +445,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "suit.spade", accessibilityDescription: "PokerFace")
         let menu = NSMenu()
         menu.addItem(withTitle: L10n.fakeShutdown, action: #selector(activate), keyEquivalent: "").target = self
+        interceptItem = menu.addItem(withTitle: L10n.intercept, action: #selector(toggleIntercept), keyEquivalent: "")
+        interceptItem.target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: L10n.testBoot, action: #selector(testBoot), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
+        updateInterceptUI()
+
+        interceptor.onIntercept = { [weak self] action, reopen in
+            guard let self else { return }
+            if Config.interceptOnce { setIntercept(false) }
+            fakePowerOff(action, reopenWindows: reopen)
+        }
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(screenUnlocked), name: .init("com.apple.screenIsUnlocked"), object: nil)
     }
 
-    /// pokerface://activate  or  pokerface://test  (e.g. from the Shortcuts app)
+    /// pokerface://activate, pokerface://restart, pokerface://intercept, pokerface://test
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
               let host = URL(string: s)?.host?.lowercased() else { return }
         switch host {
         case "activate", "aktivieren": activate()
+        case "restart", "neustart": fakePowerOff(.restart, reopenWindows: true)
+        case "intercept", "abfangen": setIntercept(true)
         case "test": testBoot()
         default: break
         }
     }
 
+    // MARK: Intercepting the Apple menu
+
+    @objc private func toggleIntercept() { setIntercept(!interceptor.isRunning) }
+
+    private func setIntercept(_ on: Bool) {
+        if on {
+            guard ShutdownInterceptor.isTrusted(prompt: true), interceptor.start() else {
+                showAccessibilityHelp()
+                return
+            }
+        } else {
+            interceptor.stop()
+        }
+        updateInterceptUI()
+    }
+
+    private func updateInterceptUI() {
+        interceptItem.state = interceptor.isRunning ? .on : .off
+        let symbol = interceptor.isRunning ? "suit.spade.fill" : "suit.spade"
+        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "PokerFace")
+    }
+
+    private func showAccessibilityHelp() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L10n.needsAccessTitle
+        alert.informativeText = L10n.needsAccessText
+        alert.addButton(withTitle: L10n.openSettings)
+        alert.addButton(withTitle: L10n.cancel)
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     // MARK: Flow
 
-    @objc func activate() {
-        guard phase == .idle else { return }
-        phase = .armed
-        enterCover(fadeIn: Config.fadeToBlack)
-        installSecretCancel()
-        let work = DispatchWorkItem { [weak self] in
-            if self?.phase == .armed { System.sleepNow() }
-        }
-        sleepWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Config.fadeToBlack + Config.sleepDelay, execute: work)
-    }
+    @objc func activate() { fakePowerOff(.shutDown, reopenWindows: true) }
 
     /// Plays the boot animation right away over the locked screen – without sleeping.
     @objc func testBoot() {
         guard phase == .idle else { return }
+        phase = .booting
         enterCover(fadeIn: 0.3)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.startBoot() }
+    }
+
+    private func fakePowerOff(_ action: PowerAction, reopenWindows: Bool) {
+        guard phase == .idle else { return }
+        phase = .shuttingDown
+        restoreAfterUnlock = reopenWindows
+        hideAllApps { [self] in
+            guard phase == .shuttingDown else { return }
+            phase = .armed
+            enterCover(fadeIn: Config.fadeToBlack)
+            installSecretCancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, phase == .armed else { return }
+                switch action {
+                case .shutDown: System.sleepNow()
+                case .restart: startBoot()
+                }
+            }
+            sleepWork = work
+            let wait = action == .shutDown ? Config.sleepDelay : Config.restartBlack
+            DispatchQueue.main.asyncAfter(deadline: .now() + Config.fadeToBlack + wait, execute: work)
+        }
     }
 
     @objc private func didWake() {
@@ -302,6 +613,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return k.last!.1
     }
 
+    // MARK: Apps
+
+    /// Hides every visible app one after another, like apps quitting during a shutdown.
+    private func hideAllApps(then done: @escaping () -> Void) {
+        let me = NSRunningApplication.current
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0 != me && !$0.isHidden && !$0.isTerminated
+        }
+        hiddenApps = apps
+        let step = apps.isEmpty ? 0 : min(Config.appHideInterval, Config.maxHideDuration / Double(apps.count))
+        for (i, app) in apps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + step * Double(i)) { app.hide() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * Double(apps.count) + 0.4, execute: done)
+    }
+
+    /// Shows the hidden apps again, last hidden first, like windows being reopened.
+    private func restoreApps() {
+        let apps = hiddenApps.reversed().filter { !$0.isTerminated }
+        hiddenApps = []
+        restoreAfterUnlock = false
+        for (i, app) in apps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Config.appRestoreInterval * Double(i)) { app.unhide() }
+        }
+    }
+
+    @objc private func screenUnlocked() {
+        guard phase == .idle, !hiddenApps.isEmpty else { return }
+        if restoreAfterUnlock {
+            restoreApps()
+        } else {
+            hiddenApps = [] // "Reopen windows" was unticked: apps stay hidden, like after a real restart.
+        }
+    }
+
     // MARK: Cover
 
     private func enterCover(fadeIn: TimeInterval) {
@@ -344,7 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Event monitors
 
-    /// Secret cancel before sleep: hold Control + Option.
+    /// Secret cancel before sleep: hold Control + Option. Brings everything back right away.
     private func installSecretCancel() {
         let handler: (NSEvent) -> Void = { [weak self] event in
             guard let self else { return }
@@ -355,6 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, phase == .armed else { return }
                     holdTimer = nil
                     leaveCover(fadeOut: 0.4)
+                    restoreApps()
                 }
             } else {
                 holdTimer?.invalidate()
