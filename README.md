@@ -6,7 +6,7 @@
 
 **Your Mac never shows its hand.**
 
-PokerFace is a tiny menu bar app for macOS that fakes a shutdown. Arm it, then use the normal **Apple menu → Shut Down…** and confirm the real macOS dialog. Instead of powering off, your apps disappear one by one, the screen goes black and the Mac goes to sleep. The next time someone wakes it, PokerFace plays a fake boot: Apple logo, progress bar, then the login screen. In reality the Mac was only sleeping. Once you sign in, every app and window comes back exactly where you left it.
+PokerFace is a tiny menu bar app for macOS that fakes a shutdown. Arm it, then use the normal **Apple menu → Shut Down…** and confirm the real macOS dialog. Instead of powering off, your apps disappear one by one, the screen goes black and dark, and mouse and keyboard do nothing. When someone presses Escape, PokerFace plays a fake boot: Apple logo, progress bar, then the login screen. In reality the Mac never stopped running. Once you sign in, every app and window comes back exactly where you left it.
 
 The mode only ever applies **once**. After that your Mac behaves completely normally again.
 
@@ -51,8 +51,8 @@ The mode only ever applies **once**. After that your Mac behaves completely norm
        ▼
  Screen fades to black, sound muted, keyboard backlight off, Dock / menu bar / cursor hidden
        │
-       ├── Shut Down: Mac goes to sleep ── looks like it's off
-       │       │   Wake: open the lid, press a key or the power button
+       ├── Shut Down: display + keyboard backlight at 0 ── looks like it's off
+       │       │   Mouse / keys do nothing. Press Escape to "switch it on"
        │       ▼
        └── Restart: stays black for a moment
                │
@@ -100,7 +100,7 @@ open /Applications/PokerFace.app
 
 ### Launch at login
 
-**System Settings → General → Login Items → "+"**, then pick `PokerFace.app`.
+PokerFace adds itself to the login items the first time it starts (♤ → **Open at Login** switches it off again). It shows up under **System Settings → General → Login Items**.
 
 ### Other Macs
 
@@ -115,6 +115,7 @@ Once running, a spade appears in the menu bar. It's an outline (♤) normally an
 | **Fake Shutdown Now** | Starts the fake shutdown right away. |
 | **Intercept Shut Down & Restart** | Arms PokerFace for the Apple menu (see below). Shows a checkmark while armed. |
 | **Test: Boot Animation over Lock Screen** | Locks the Mac right away and plays the boot animation, without sleeping. Good for trying it out. |
+| **Open at Login** | Starts PokerFace when you sign in. On by default, switch it off here. |
 | **Hide Menu Bar Icon** | Hides the spade. PokerFace keeps running. Open PokerFace again (Applications, Spotlight) or `pokerface://show` to bring it back. |
 | **Quit PokerFace** | Quits the app. |
 
@@ -131,7 +132,7 @@ The first time PokerFace mutes the sound, macOS may ask whether it may send Appl
 
 | You chose | PokerFace does |
 |---|---|
-| Shut Down | Hides all apps, fades to black, puts the Mac to sleep. The fake boot plays on the next wake. |
+| Shut Down | Hides all apps one by one, fades to black, turns display and keyboard backlight to zero. The Mac stays awake but looks off: mouse and keys do nothing. Press **Escape** to "switch it on": the fake boot plays, then the lock screen appears. |
 | Restart | Hides all apps, fades to black, then plays the fake boot right away. |
 | "Reopen windows" ticked | Apps reappear after you sign in. |
 | "Reopen windows" unticked | Apps stay hidden after you sign in (they're still running, click them in the Dock). |
@@ -145,7 +146,7 @@ Also intercepted: the **Shut Down** / **Restart** buttons in the dialog that app
 
 | When | How | Result |
 |---|---|---|
-| Screen is black, Mac not asleep yet | Hold **Control + Option** together for **3 seconds** | Back to the desktop, apps reappear |
+| Screen is black | Hold **Control + Option** together for **3 seconds** | Back to the desktop, apps reappear |
 | During the boot animation | Press **Escape twice** quickly (within 0.7 s) | Lock screen right away |
 | During the boot animation (fallback) | **Double-click in the top-left corner** (150 × 150 pt). The cursor is hidden, so push your finger far to the top left first. | Lock screen right away |
 
@@ -194,6 +195,7 @@ All timings and sizes live at the top of [`main.swift`](main.swift) in `enum Con
 | `secretHold` | 3 s | How long to hold Control + Option |
 | `doubleEscapeWindow` | 0.7 s | Maximum gap between the two Escape presses |
 | `cornerSize` | 150 pt | Size of the corner for the double-click skip |
+| `sleepWhenOff` | `false` | `true`: really sleep after the fake shutdown (old behaviour; with "Require password immediately" the real lock screen then appears before the fake boot) |
 | `interceptOnce` | `false` | `true`: interception switches off after one use |
 | `darkEnforceInterval` | 0.5 s | How often cursor and keyboard backlight are forced off while black |
 | `unminimizeDelay` | 0.6 s | Wait after the apps reappear before minimized windows are restored |
@@ -217,17 +219,17 @@ Because the app locks the screen and puts the Mac to sleep, there are no automat
 
 - [ ] **Test menu item:** the logo and progress bar appear *over* the lock screen, then the lock screen fades in.
 - [ ] **Fake Shutdown Now, lid:** activate, close the lid, open it. The boot animation appears and the desktop never flashes.
-- [ ] **Fake Shutdown Now, key / power button:** activate, wait for sleep, press a key.
-- [ ] **Apple menu → Shut Down… → click "Shut Down"** while intercepting: apps vanish, black, sleep.
+- [ ] **Fake Shutdown Now:** activate, move the mouse and press keys (nothing happens), then press Escape: boot animation, then lock screen.
+- [ ] **Apple menu → Shut Down… → click "Shut Down"** while intercepting: apps vanish, black, backlights off.
 - [ ] **Apple menu → Restart… → press Return** while intercepting: apps vanish, black, boot animation right away.
 - [ ] **Dialog countdown:** open Shut Down…, wait. PokerFace takes over after about 57 s.
 - [ ] **Cancel in the dialog:** nothing happens and the ♠︎ stays filled.
 - [ ] **Sign in afterwards:** apps reappear. With "Reopen windows" unticked, they stay hidden.
 - [ ] **Interception off:** Shut Down really shuts down (careful!).
-- [ ] **Cancel before sleep:** hold Control + Option for 3 s. The desktop and apps come back, as do the Dock, menu bar, cursor and sound.
+- [ ] **Cancel while black:** hold Control + Option for 3 s. The desktop and apps come back, as do the Dock, menu bar, cursor and sound.
 - [ ] **Escape twice** during the animation
 - [ ] **Double-click top-left** during the animation
-- [ ] **One-shot:** after one run, the Mac sleeps, wakes and shuts down completely normally again.
+- [ ] **Stays armed:** after one run, Apple menu → Shut Down… is intercepted again.
 - [ ] **Sound:** if sound was on before, it's on afterwards. If it was muted, it stays muted.
 - [ ] **External display:** every screen is covered.
 
