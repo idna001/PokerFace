@@ -49,7 +49,7 @@ The mode only ever applies **once**. After that your Mac behaves completely norm
  Real dialog closes, apps vanish one by one (they're only hidden)
        │
        ▼
- Screen fades to black, sound muted, Dock / menu bar / cursor hidden
+ Screen fades to black, sound muted, keyboard backlight off, Dock / menu bar / cursor hidden
        │
        ├── Shut Down: Mac goes to sleep ── looks like it's off
        │       │   Wake: open the lid, press a key or the power button
@@ -63,7 +63,7 @@ The mode only ever applies **once**. After that your Mac behaves completely norm
  Black (~1 s) → the real macOS lock screen fades in
        │
        ▼
- Sign in → apps reappear one by one, as if "Reopen windows" did its job
+ Sign in → apps reappear one by one, minimized windows come back out of the Dock
 ```
 
 ## Requirements
@@ -115,6 +115,7 @@ Once running, a spade appears in the menu bar. It's an outline (♤) normally an
 | **Fake Shutdown Now** | Starts the fake shutdown right away. |
 | **Intercept Shut Down & Restart** | Arms PokerFace for the Apple menu (see below). Shows a checkmark while armed. |
 | **Test: Boot Animation over Lock Screen** | Locks the Mac right away and plays the boot animation, without sleeping. Good for trying it out. |
+| **Hide Menu Bar Icon** | Hides the spade. PokerFace keeps running. Open PokerFace again (Applications, Spotlight) or `pokerface://show` to bring it back. |
 | **Quit PokerFace** | Quits the app. |
 
 The menu is in German when German is your Mac's preferred language, otherwise in English.
@@ -136,7 +137,7 @@ The first time PokerFace mutes the sound, macOS may ask whether it may send Appl
 | "Reopen windows" unticked | Apps stay hidden after you sign in (they're still running, click them in the Dock). |
 | Cancel | Nothing. macOS behaves normally and interception stays armed. |
 
-Interception switches itself off after one use (`Config.interceptOnce`). It's also off every time PokerFace starts.
+Interception stays armed after it was used, and PokerFace arms it again when it starts, until you switch it off in the menu (or with `pokerface://stop`). To get the old one-shot behaviour, set `Config.interceptOnce = true`.
 
 Also intercepted: the **Shut Down** / **Restart** buttons in the dialog that appears when you press the power button, and on the login window.
 
@@ -160,6 +161,9 @@ PokerFace registers the `pokerface://` URL scheme:
 | `pokerface://restart` | fake restart right away |
 | `pokerface://intercept` | switches interception on |
 | `pokerface://test` | same as **Test: Boot Animation …** |
+| `pokerface://stop` | switches interception off |
+| `pokerface://hide` | hides the menu bar icon |
+| `pokerface://show` | shows the menu bar icon again |
 
 **Shortcuts app:** create a new shortcut and add the **Open URLs** action with one of these URLs. Tip: add a **Set Focus** action before it, so no notifications show up on the lock screen. A Mac that has just booted wouldn't have any.
 
@@ -190,7 +194,9 @@ All timings and sizes live at the top of [`main.swift`](main.swift) in `enum Con
 | `secretHold` | 3 s | How long to hold Control + Option |
 | `doubleEscapeWindow` | 0.7 s | Maximum gap between the two Escape presses |
 | `cornerSize` | 150 pt | Size of the corner for the double-click skip |
-| `interceptOnce` | `true` | Interception switches off after one use |
+| `interceptOnce` | `false` | `true`: interception switches off after one use |
+| `darkEnforceInterval` | 0.5 s | How often cursor and keyboard backlight are forced off while black |
+| `unminimizeDelay` | 0.6 s | Wait after the apps reappear before minimized windows are restored |
 | `autoConfirmAfter` | 57 s | Take over before the dialog's 60-second countdown runs out |
 
 ### Preview without locking
@@ -240,7 +246,7 @@ A careful observer can tell the difference from a real shutdown and boot:
 | After signing in | Apps relaunch (if "Reopen windows" is on) | Apps reappear instantly |
 | Desktop icons during shutdown | Disappear | Stay until the screen is black |
 | Holding the power button for 10 s | Mac starts | Forces a real shutdown, unsaved work is lost |
-| Keyboard backlight | Off while booting | May light up briefly on wake |
+| Keyboard backlight | Off while booting | Kept off while black and during the boot animation, may flash briefly on wake |
 | Battery | No drain | Sleep uses very little power |
 
 Not intercepted, these still really shut down or restart:
@@ -277,7 +283,7 @@ Also:
 
 1. **Catching the dialog** (`ShutdownInterceptor`): while armed, a session event tap watches mouse clicks and the Return key. Every 0.5 s it also looks, via the Accessibility API, for a `loginwindow` window with a **Shut Down** or **Restart** button. If a click lands on such a button, Return is pressed in that dialog, or its countdown is about to end, the event is swallowed. PokerFace then reads the "Reopen windows" checkbox, presses the dialog's **Cancel** button, and starts its own fake.
 2. **Hiding apps:** `NSRunningApplication.hide()` for every regular app, one after another. The list is remembered, and after the `com.apple.screenIsUnlocked` notification the apps are shown again in reverse order.
-3. **Cover window** (`CoverWindow`): a borderless black window per screen. It sits at level `CGShieldingWindowLevel() + 1`, which is above the lock screen. It's visible on all Spaces and has `canBecomeVisibleWithoutLogin = true`. The cursor is hidden with a blank `NSCursor` image and `NSCursor.hide()`.
+3. **Cover window** (`CoverWindow`): a borderless black window per screen. It sits at level `CGShieldingWindowLevel() + 1`, which is above the lock screen. It's visible on all Spaces and has `canBecomeVisibleWithoutLogin = true`. The cursor is hidden system-wide with `CGDisplayHideCursor`, after enabling the private `SetsCursorInBackground` connection property, so it stays hidden while the lock screen is in front. The keyboard backlight is switched off through the private `KeyboardBrightnessClient` (CoreBrightness) and restored afterwards.
 4. **Kiosk mode:** while the screen is black, `NSApp.presentationOptions` hides the Dock and menu bar and blocks app switching, Force Quit, logging out and the Apple menu.
 5. **Sound:** `set volume output muted` via `NSAppleScript`. The previous state is remembered and restored at the end.
 6. **Sleep:** `/usr/bin/pmset sleepnow`. This needs no admin rights.
@@ -321,7 +327,6 @@ Ideas and open items:
 - Universal build (Intel + Apple silicon)
 - Recognize the dialog in more system languages
 - Optional startup chime
-- Suppress the keyboard backlight on wake
 - A settings window instead of constants in code
 - Match the look on more Mac models (logo size, bar position)
 - Proper code signing, so Accessibility access survives updates
