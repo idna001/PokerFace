@@ -4,6 +4,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] – 2026-11-26
+
+### Added
+- **Hide Menu Bar Icon:** hides the spade while PokerFace keeps running. Open PokerFace again or use `pokerface://show` to bring it back (`pokerface://hide` hides it).
+- Keyboard backlight is switched fully off while the Mac pretends to be off, and restored afterwards. Key presses no longer light it up.
+- Minimized windows are restored after signing in, together with the hidden apps (needs Accessibility access).
+- `pokerface://stop` switches interception off.
+
+### Changed
+- **Interception stays armed** after a fake shutdown or restart, and is armed again when PokerFace starts (`Config.interceptOnce` is now `false`).
+
+### Fixed
+- The mouse pointer stayed visible on the black screen. It is now hidden system-wide.
+- Apps stayed hidden when the Mac was unlocked (e.g. with Touch ID) while the boot animation was still playing.
+
 ## [1.2.0] – 2026-11-26
 
 ### Added

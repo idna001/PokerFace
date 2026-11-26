@@ -58,8 +58,13 @@ enum Config {
     static let doubleEscapeWindow: TimeInterval = 0.7
     /// Size of the top-left corner for the double-click skip, in points.
     static let cornerSize: CGFloat = 150
-    /// Interception switches itself off after it was used once.
-    static let interceptOnce = true
+    /// Interception switches itself off after it was used once. `false`: it stays armed
+    /// (also across app restarts) until you switch it off in the menu.
+    static let interceptOnce = false
+    /// How often keyboard backlight and cursor are forced off again while the screen is black.
+    static let darkEnforceInterval: TimeInterval = 0.5
+    /// After signing in: wait this long before un-minimizing windows (apps need to unhide first).
+    static let unminimizeDelay: TimeInterval = 0.6
     /// macOS shuts down by itself 60 s after the dialog appears. Take over just before that.
     static let autoConfirmAfter: TimeInterval = 57
 }
@@ -81,6 +86,27 @@ enum L10n {
         "Damit PokerFace „Ausschalten“ und „Neustart“ im Apple-Menü abfangen kann, erlaube PokerFace unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen. Danach die Option erneut einschalten.")
     static let openSettings = t("Open System Settings", "Systemeinstellungen öffnen")
     static let cancel = t("Cancel", "Abbrechen")
+    static let hideIcon = t("Hide Menu Bar Icon", "Symbol in der Menüleiste ausblenden")
+    static let hideIconTitle = t("Hide the PokerFace icon?", "PokerFace-Symbol ausblenden?")
+    static let hideIconText = t(
+        "PokerFace keeps running in the background. To show the icon again, open PokerFace again (from Applications or Spotlight), or open pokerface://show.",
+        "PokerFace läuft im Hintergrund weiter. Um das Symbol wieder einzublenden, öffne PokerFace erneut (über Programme oder Spotlight) oder rufe pokerface://show auf.")
+    static let hide = t("Hide", "Ausblenden")
+}
+
+// MARK: - Saved settings
+
+enum Prefs {
+    private static let defaults = UserDefaults.standard
+    /// Interception was switched on and should be armed again when PokerFace starts.
+    static var interceptArmed: Bool {
+        get { defaults.bool(forKey: "interceptArmed") }
+        set { defaults.set(newValue, forKey: "interceptArmed") }
+    }
+    static var hideMenuBarIcon: Bool {
+        get { defaults.bool(forKey: "hideMenuBarIcon") }
+        set { defaults.set(newValue, forKey: "hideMenuBarIcon") }
+    }
 }
 
 // MARK: - Helpers
@@ -112,6 +138,115 @@ enum System {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         p.arguments = ["sleepnow"]
         try? p.run()
+    }
+
+    static var isScreenLocked: Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (info["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    }
+}
+
+/// Hides the mouse pointer system-wide, even while another app (or the lock screen) is in front.
+/// NSCursor.hide() only works while PokerFace is the active app, which is why the pointer
+/// used to show up on the black screen.
+enum Cursor {
+    private static var hideCount = 0
+
+    /// Private CoreGraphics switch that lets a background app hide the cursor.
+    private static func allowBackgroundHiding() {
+        typealias ConnFn = @convention(c) () -> Int32
+        typealias PropFn = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+        let all = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let c = dlsym(all, "_CGSDefaultConnection"),
+              let p = dlsym(all, "CGSSetConnectionProperty") else { return }
+        let cid = unsafeBitCast(c, to: ConnFn.self)()
+        _ = unsafeBitCast(p, to: PropFn.self)(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+    }
+
+    static func hide() {
+        allowBackgroundHiding()
+        CGDisplayHideCursor(CGMainDisplayID())
+        hideCount += 1
+    }
+
+    /// Hide again in case something brought the pointer back (e.g. the lock screen).
+    /// Each call adds to the hide count; show() balances all of them.
+    static func enforce() {
+        guard hideCount > 0, hideCount < 500 else { return }
+        hide()
+    }
+
+    static func show() {
+        while hideCount > 0 {
+            CGDisplayShowCursor(CGMainDisplayID())
+            hideCount -= 1
+        }
+    }
+}
+
+/// Keyboard backlight through the private CoreBrightness framework (the same one Control
+/// Center uses). Turned fully off while the Mac pretends to be off, restored afterwards.
+enum KeyboardBacklight {
+    private struct Saved { let id: UInt64; let brightness: Float; let auto: Bool }
+    private static var saved: [Saved] = []
+
+    private static let client: NSObject? = {
+        guard dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY) != nil,
+              let cls = NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type else {
+            NSLog("PokerFace: KeyboardBrightnessClient not found")
+            return nil
+        }
+        return cls.init()
+    }()
+
+    private typealias GetFloat = @convention(c) (AnyObject, Selector, UInt64) -> Float
+    private typealias SetFloat = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
+    private typealias GetBool = @convention(c) (AnyObject, Selector, UInt64) -> Bool
+    private typealias SetBool = @convention(c) (AnyObject, Selector, Bool, UInt64) -> Bool
+    private typealias GetObject = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+
+    private static func call<T>(_ name: String, as type: T.Type) -> (NSObject, Selector, T)? {
+        let sel = NSSelectorFromString(name)
+        guard let client, client.responds(to: sel) else { return nil }
+        return (client, sel, unsafeBitCast(client.method(for: sel), to: type))
+    }
+
+    private static var keyboardIDs: [UInt64] {
+        guard let (c, s, f) = call("copyKeyboardBacklightIDs", as: GetObject.self),
+              let list = f(c, s)?.takeRetainedValue() as? [NSNumber] else { return [] }
+        return list.map(\.uint64Value)
+    }
+
+    private static func setBrightness(_ value: Float, _ id: UInt64) {
+        if let (c, s, f) = call("setBrightness:forKeyboard:", as: SetFloat.self) { _ = f(c, s, value, id) }
+    }
+
+    private static func setAuto(_ on: Bool, _ id: UInt64) {
+        if let (c, s, f) = call("enableAutoBrightness:forKeyboard:", as: SetBool.self) { _ = f(c, s, on, id) }
+    }
+
+    static func turnOff() {
+        guard saved.isEmpty else { enforce(); return }
+        guard let (c, s, getBrightness) = call("brightnessForKeyboard:", as: GetFloat.self),
+              let (c2, s2, getAuto) = call("isAutoBrightnessEnabledForKeyboard:", as: GetBool.self) else { return }
+        for id in keyboardIDs {
+            saved.append(Saved(id: id, brightness: getBrightness(c, s, id), auto: getAuto(c2, s2, id)))
+            setAuto(false, id)
+            setBrightness(0, id)
+        }
+    }
+
+    /// Key presses or ambient light must not light the keys up again.
+    static func enforce() {
+        saved.forEach { setBrightness(0, $0.id) }
+    }
+
+    static func restore() {
+        for s in saved {
+            setBrightness(s.brightness, s.id)
+            if s.auto { setAuto(true, s.id) }
+        }
+        saved = []
     }
 }
 
@@ -212,6 +347,13 @@ final class ShutdownInterceptor {
         dialogSince = nil
         swallowMouseUp = false
         isRunning = false
+    }
+
+    /// Ready for the next Shut Down / Restart while staying armed.
+    func rearm() {
+        triggered = false
+        dialogVisible = false
+        dialogSince = nil
     }
 
     // MARK: Events
@@ -432,6 +574,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var holdTimer: Timer?
     private var bootTimer: Timer?
     private var sleepWork: DispatchWorkItem?
+    /// Keeps keyboard backlight and cursor off while the screen is black.
+    private var darkTimer: Timer?
     /// Apps hidden by the fake shutdown, in the order they were hidden.
     private var hiddenApps: [NSRunningApplication] = []
     /// Show the hidden apps again after the next unlock.
@@ -452,8 +596,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.testBoot, action: #selector(testBoot), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        menu.addItem(withTitle: L10n.hideIcon, action: #selector(hideIconFromMenu), keyEquivalent: "").target = self
         menu.addItem(withTitle: L10n.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
+        statusItem.isVisible = !Prefs.hideMenuBarIcon
+
+        // Stay armed across app restarts (no prompt at launch: only re-arm when already allowed).
+        if Prefs.interceptArmed, ShutdownInterceptor.isTrusted(prompt: false) {
+            _ = interceptor.start()
+        }
         updateInterceptUI()
 
         interceptor.onIntercept = { [weak self] action, reopen in
@@ -468,7 +619,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(screenUnlocked), name: .init("com.apple.screenIsUnlocked"), object: nil)
     }
 
-    /// pokerface://activate, pokerface://restart, pokerface://intercept, pokerface://test
+    /// pokerface://activate, pokerface://restart, pokerface://intercept, pokerface://test,
+    /// pokerface://show, pokerface://hide, pokerface://stop
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
               let host = URL(string: s)?.host?.lowercased() else { return }
@@ -476,9 +628,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "activate", "aktivieren": activate()
         case "restart", "neustart": fakePowerOff(.restart, reopenWindows: true)
         case "intercept", "abfangen": setIntercept(true)
+        case "stop", "aus": setIntercept(false)
         case "test": testBoot()
+        case "show", "einblenden": setIconHidden(false)
+        case "hide", "ausblenden": setIconHidden(true)
         default: break
         }
+    }
+
+    /// Opening PokerFace again while it runs brings the menu bar icon back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        setIconHidden(false)
+        return false
+    }
+
+    // MARK: Menu bar icon
+
+    @objc private func hideIconFromMenu() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L10n.hideIconTitle
+        alert.informativeText = L10n.hideIconText
+        alert.addButton(withTitle: L10n.hide)
+        alert.addButton(withTitle: L10n.cancel)
+        if alert.runModal() == .alertFirstButtonReturn { setIconHidden(true) }
+    }
+
+    private func setIconHidden(_ hidden: Bool) {
+        Prefs.hideMenuBarIcon = hidden
+        statusItem.isVisible = !hidden
     }
 
     // MARK: Intercepting the Apple menu
@@ -494,6 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             interceptor.stop()
         }
+        Prefs.interceptArmed = interceptor.isRunning
         updateInterceptUI()
     }
 
@@ -637,9 +816,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for (i, app) in apps.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Config.appRestoreInterval * Double(i)) { app.unhide() }
         }
+        let afterAll = Config.appRestoreInterval * Double(apps.count) + Config.unminimizeDelay
+        DispatchQueue.main.asyncAfter(deadline: .now() + afterAll) { Self.unminimizeWindows(of: apps) }
+    }
+
+    /// Brings minimized windows back out of the Dock, like a fresh start would.
+    /// Needs Accessibility access; without it nothing happens.
+    private static func unminimizeWindows(of apps: [NSRunningApplication]) {
+        guard ShutdownInterceptor.isTrusted(prompt: false) else { return }
+        for app in apps where !app.isTerminated {
+            let el = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(el, 0.5)
+            for window in AX.elements(el, kAXWindowsAttribute)
+            where (AX.value(window, kAXMinimizedAttribute) as? Bool) == true {
+                AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }
+        }
     }
 
     @objc private func screenUnlocked() {
+        // Unlocked while the boot animation still covers everything (e.g. Touch ID):
+        // leaveCover() picks this up once the cover is gone.
         guard phase == .idle, !hiddenApps.isEmpty else { return }
         if restoreAfterUnlock {
             restoreApps()
@@ -663,7 +860,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.presentationOptions = [.hideDock, .hideMenuBar, .disableProcessSwitching,
                                      .disableForceQuit, .disableSessionTermination,
                                      .disableHideApplication, .disableAppleMenu]
-        NSCursor.hide()
+        Cursor.hide()
+        KeyboardBacklight.turnOff()
+        darkTimer?.invalidate()
+        darkTimer = Timer.scheduledTimer(withTimeInterval: Config.darkEnforceInterval, repeats: true) { _ in
+            Cursor.enforce()
+            KeyboardBacklight.enforce()
+        }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = fadeIn
             windows.forEach { $0.animator().alphaValue = 1 }
@@ -683,9 +886,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             closing.forEach { $0.orderOut(nil) }
         })
         NSApp.presentationOptions = []
-        NSCursor.unhide()
+        darkTimer?.invalidate()
+        darkTimer = nil
+        Cursor.show()
+        KeyboardBacklight.restore()
         if !wasMuted { Audio.setMuted(false) }
         phase = .idle
+        // Interception stays on: get ready for the next Shut Down / Restart.
+        if interceptor.isRunning { interceptor.rearm() }
+        // Already signed in while the animation was still running: bring the apps back now.
+        if !System.isScreenLocked { screenUnlocked() }
     }
 
     // MARK: Event monitors
@@ -700,8 +910,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 holdTimer = Timer.scheduledTimer(withTimeInterval: Config.secretHold, repeats: false) { [weak self] _ in
                     guard let self, phase == .armed else { return }
                     holdTimer = nil
+                    restoreApps() // before leaveCover(), which would otherwise apply "Reopen windows"
                     leaveCover(fadeOut: 0.4)
-                    restoreApps()
                 }
             } else {
                 holdTimer?.invalidate()
