@@ -1,6 +1,6 @@
 # PokerFace ♠︎
 
-**Your Mac keeps a straight face: it looks off, but it never was.**
+**Your Mac never shows its hand.**
 
 PokerFace is a tiny menu bar app for macOS. One click and your Mac pretends to shut down. The screen goes black and the Mac goes to sleep. The next time someone wakes it, PokerFace plays a fake boot: Apple logo, progress bar, then the login screen. In reality the Mac was only sleeping. Once you sign in, every app and window is exactly where you left it.
 
