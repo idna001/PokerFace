@@ -9,12 +9,13 @@
 // What happens then:
 //   1. All apps disappear one by one (they are only hidden), the screen fades to black,
 //      sound is muted.
-//   2. Shut down: the Mac goes to sleep. Restart: it "boots" again right away.
-//   3. On the next wake: black → Apple logo with progress bar → the real lock screen.
+//   2. Shut down: the Mac stays awake behind the black screen with display and keyboard
+//      backlight at zero. Mouse and keys do nothing; only Escape "switches it on".
+//      Restart: it "boots" again right away.
+//   3. Then: black → Apple logo with progress bar → the real lock screen.
 //   4. After you sign in, the apps come back (if "Reopen windows" was ticked).
-//   The mode only ever applies once.
 //
-// Cancel while the screen is black (before sleep):
+// Cancel while the screen is black:
 //   hold Control + Option together for 3 seconds.
 // Skip the boot animation (straight to the lock screen):
 //   press Escape twice, or double-click in the top-left corner.
@@ -23,20 +24,30 @@
 
 import AppKit
 import ApplicationServices
+import IOKit.pwr_mgt
+import ServiceManagement
 
 // MARK: - Settings
 
 enum Config {
     /// Delay between hiding two apps during the fake shutdown.
-    static let appHideInterval: TimeInterval = 0.12
+    static let appHideInterval: TimeInterval = 0.4
     /// Upper limit for hiding all apps, however many are open.
-    static let maxHideDuration: TimeInterval = 2.0
+    static let maxHideDuration: TimeInterval = 6.0
+    /// Empty desktop after the last app is gone, before the screen fades.
+    static let pauseBeforeFade: TimeInterval = 1.5
     /// Delay between showing two apps again after signing in.
     static let appRestoreInterval: TimeInterval = 0.15
     /// Duration of the fade to black.
-    static let fadeToBlack: TimeInterval = 1.2
-    /// Time spent on black before the Mac goes to sleep by itself.
+    static let fadeToBlack: TimeInterval = 2.5
+    /// `false`: the Mac stays awake behind the black screen and only Escape "switches it on".
+    /// A real sleep makes macOS lock right away (with "Require password: immediately"), and
+    /// the real lock screen would then show up before the fake boot.
+    static let sleepWhenOff = false
+    /// Only with `sleepWhenOff`: time spent on black before the Mac goes to sleep.
     static let sleepDelay: TimeInterval = 2.5
+    /// Without sleep: time on black before the display backlight goes to zero.
+    static let backlightOffDelay: TimeInterval = 0.8
     /// Fake restart: time on black before the boot animation starts.
     static let restartBlack: TimeInterval = 2.5
     /// Black after waking, before the logo appears.
@@ -92,6 +103,7 @@ enum L10n {
         "PokerFace keeps running in the background. To show the icon again, open PokerFace again (from Applications or Spotlight), or open pokerface://show.",
         "PokerFace läuft im Hintergrund weiter. Um das Symbol wieder einzublenden, öffne PokerFace erneut (über Programme oder Spotlight) oder rufe pokerface://show auf.")
     static let hide = t("Hide", "Ausblenden")
+    static let openAtLogin = t("Open at Login", "Beim Anmelden öffnen")
 }
 
 // MARK: - Saved settings
@@ -106,6 +118,88 @@ enum Prefs {
     static var hideMenuBarIcon: Bool {
         get { defaults.bool(forKey: "hideMenuBarIcon") }
         set { defaults.set(newValue, forKey: "hideMenuBarIcon") }
+    }
+    /// "Open at Login" was set up once; after that it's the user's choice in the menu.
+    static var loginItemSetUp: Bool {
+        get { defaults.bool(forKey: "loginItemSetUp") }
+        set { defaults.set(newValue, forKey: "loginItemSetUp") }
+    }
+}
+
+enum LoginItem {
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+
+    static func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("PokerFace: login item \(on ? "register" : "unregister") failed: \(error)")
+        }
+    }
+}
+
+/// Display backlight through the private DisplayServices framework. With the Mac staying
+/// awake, a black screen would still glow; at brightness 0 it looks switched off.
+enum DisplayBrightness {
+    private typealias Get = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias Set = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private static let lib = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
+    private static var saved: [CGDirectDisplayID: Float] = [:]
+
+    private static func symbol<T>(_ name: String, as type: T.Type) -> T? {
+        guard let lib, let s = dlsym(lib, name) else { return nil }
+        return unsafeBitCast(s, to: type)
+    }
+
+    private static var displays: [CGDirectDisplayID] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &count)
+        return Array(ids.prefix(Int(count)))
+    }
+
+    static func turnOff() {
+        guard saved.isEmpty,
+              let get = symbol("DisplayServicesGetBrightness", as: Get.self),
+              let set = symbol("DisplayServicesSetBrightness", as: Set.self) else { return }
+        for d in displays {
+            var b: Float = 0
+            if get(d, &b) == 0 {
+                saved[d] = b
+                _ = set(d, 0)
+            }
+        }
+    }
+
+    /// Auto brightness must not turn it up again.
+    static func enforce() {
+        guard let set = symbol("DisplayServicesSetBrightness", as: Set.self) else { return }
+        saved.keys.forEach { _ = set($0, 0) }
+    }
+
+    static func restore() {
+        guard let set = symbol("DisplayServicesSetBrightness", as: Set.self) else { return }
+        saved.forEach { _ = set($0.key, $0.value) }
+        saved = [:]
+    }
+}
+
+/// Keeps the display (and with it the Mac) awake while it pretends to be off.
+/// Display sleep would lock the Mac and show the real lock screen too early.
+enum StayAwake {
+    private static var assertion: IOPMAssertionID = 0
+
+    static func begin() {
+        guard assertion == 0 else { return }
+        IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                    IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                    "PokerFace pretends to be off" as CFString, &assertion)
+    }
+
+    static func end() {
+        guard assertion != 0 else { return }
+        IOPMAssertionRelease(assertion)
+        assertion = 0
     }
 }
 
@@ -567,6 +661,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var phase = Phase.idle
     private var statusItem: NSStatusItem!
     private var interceptItem: NSMenuItem!
+    private var loginItem: NSMenuItem!
     private let interceptor = ShutdownInterceptor()
     private var windows: [CoverWindow] = []
     private var wasMuted = false
@@ -596,10 +691,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.testBoot, action: #selector(testBoot), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        loginItem = menu.addItem(withTitle: L10n.openAtLogin, action: #selector(toggleLoginItem), keyEquivalent: "")
+        loginItem.target = self
         menu.addItem(withTitle: L10n.hideIcon, action: #selector(hideIconFromMenu), keyEquivalent: "").target = self
         menu.addItem(withTitle: L10n.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
         statusItem.isVisible = !Prefs.hideMenuBarIcon
+
+        // Open at Login is on by default; switching it off in the menu sticks.
+        if !Prefs.loginItemSetUp {
+            LoginItem.set(true)
+            Prefs.loginItemSetUp = true
+        }
+        loginItem.state = LoginItem.isEnabled ? .on : .off
 
         // Stay armed across app restarts (no prompt at launch: only re-arm when already allowed).
         if Prefs.interceptArmed, ShutdownInterceptor.isTrusted(prompt: false) {
@@ -640,6 +744,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         setIconHidden(false)
         return false
+    }
+
+    @objc private func toggleLoginItem() {
+        LoginItem.set(!LoginItem.isEnabled)
+        loginItem.state = LoginItem.isEnabled ? .on : .off
     }
 
     // MARK: Menu bar icon
@@ -719,12 +828,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, phase == .armed else { return }
                 switch action {
-                case .shutDown: System.sleepNow()
-                case .restart: startBoot()
+                case .shutDown where Config.sleepWhenOff:
+                    System.sleepNow()
+                case .shutDown:
+                    // Stay awake, look off: backlight to zero, wait for Escape.
+                    StayAwake.begin()
+                    DisplayBrightness.turnOff()
+                    installPowerOnKey()
+                case .restart:
+                    startBoot()
                 }
             }
             sleepWork = work
-            let wait = action == .shutDown ? Config.sleepDelay : Config.restartBlack
+            let wait: TimeInterval
+            switch action {
+            case .shutDown: wait = Config.sleepWhenOff ? Config.sleepDelay : Config.backlightOffDelay
+            case .restart: wait = Config.restartBlack
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + Config.fadeToBlack + wait, execute: work)
         }
     }
@@ -734,9 +854,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startBoot() {
+        guard phase == .armed || phase == .booting else { return }
         phase = .booting
         sleepWork?.cancel()
         removeMonitors()
+        StayAwake.end()
+        DisplayBrightness.restore() // a booting Mac lights its screen up
         windows.forEach {
             $0.alphaValue = 1
             $0.orderFrontRegardless()
@@ -805,7 +928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for (i, app) in apps.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + step * Double(i)) { app.hide() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + step * Double(apps.count) + 0.4, execute: done)
+        DispatchQueue.main.asyncAfter(deadline: .now() + step * Double(apps.count) + Config.pauseBeforeFade, execute: done)
     }
 
     /// Shows the hidden apps again, last hidden first, like windows being reopened.
@@ -863,9 +986,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Cursor.hide()
         KeyboardBacklight.turnOff()
         darkTimer?.invalidate()
-        darkTimer = Timer.scheduledTimer(withTimeInterval: Config.darkEnforceInterval, repeats: true) { _ in
+        darkTimer = Timer.scheduledTimer(withTimeInterval: Config.darkEnforceInterval, repeats: true) { [weak self] _ in
             Cursor.enforce()
             KeyboardBacklight.enforce()
+            if self?.phase == .armed { DisplayBrightness.enforce() }
         }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = fadeIn
@@ -890,6 +1014,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         darkTimer = nil
         Cursor.show()
         KeyboardBacklight.restore()
+        DisplayBrightness.restore()
+        StayAwake.end()
         if !wasMuted { Audio.setMuted(false) }
         phase = .idle
         // Interception stays on: get ready for the next Shut Down / Restart.
@@ -922,6 +1048,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             monitors.append(m)
         }
         if let m = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: handler) {
+            monitors.append(m)
+        }
+    }
+
+    /// While "off": Escape switches the Mac "on" (fake boot, then the lock screen).
+    /// Every other key and the mouse do nothing, like on a Mac that is really off.
+    private func installPowerOnKey() {
+        let handler: (NSEvent) -> Void = { [weak self] event in
+            guard event.keyCode == 53 else { return } // Escape
+            DispatchQueue.main.async {
+                guard let self, self.phase == .armed else { return }
+                self.startBoot()
+            }
+        }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { handler($0); return nil }) {
+            monitors.append(m)
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) {
             monitors.append(m)
         }
     }

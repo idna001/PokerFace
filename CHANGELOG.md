@@ -4,6 +4,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0] – 2026-11-26
+
+### Added
+- **Open at Login** menu item; PokerFace registers itself as a login item on first start.
+- While "off", display brightness goes to zero and the Mac is kept awake (`Config.sleepWhenOff = false`).
+
+### Changed
+- Fake shutdown no longer puts the Mac to sleep. Mouse moves and key presses do nothing; only **Escape** starts the fake boot, followed by the lock screen. Before, with "Require password immediately", any input woke the Mac straight into the real lock screen and the boot animation only showed after signing in.
+- The fake shutdown is slower: apps disappear 0.4 s apart, a pause on the empty desktop, a 2.5 s fade to black.
+
 ## [1.3.0] – 2026-11-26
 
 ### Added
