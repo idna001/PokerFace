@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/icon.png" alt="PokerFace app icon: an ace of spades on green poker felt" width="160">
+  <img src="docs/brand/banner.svg" alt="PokerFace: Bluffing is a feature." width="720">
 </p>
 
 # PokerFace ♠︎
@@ -8,7 +8,7 @@
 
 PokerFace is a tiny menu bar app for macOS that fakes a shutdown. Arm it, then use the normal **Apple menu → Shut Down…** and confirm the real macOS dialog. Instead of powering off, your apps disappear one by one, the screen goes black and dark, and mouse and keyboard do nothing. When someone presses Escape, PokerFace plays a fake boot: Apple logo, progress bar, then the login screen. In reality the Mac never stopped running. Once you sign in, every app and window comes back exactly where you left it.
 
-The mode only ever applies **once**. After that your Mac behaves completely normally again.
+Interception stays armed until you switch it off, and even the menu bar icon can be hidden.
 
 <p align="center">
   <img src="docs/screenshots/boot-screen.png" alt="Fake boot screen with Apple logo and progress bar" width="640">
@@ -74,7 +74,7 @@ The mode only ever applies **once**. After that your Mac behaves completely norm
 | Processor | Apple silicon (M1 and later). Intel builds are not set up yet, see [Contributing](#contributing). |
 | To build | Xcode or the Command Line Tools (`xcode-select --install`) |
 | Account | A user account with a password, otherwise there is no lock screen |
-| Permission | **Accessibility**, only for intercepting the Apple menu |
+| Permission | **Accessibility**, for intercepting the Apple menu and restoring minimized windows |
 
 ## Installation
 
@@ -184,7 +184,7 @@ All timings and sizes live at the top of [`main.swift`](main.swift) in `enum Con
 | `maxHideDuration` | 2 s | Upper limit for hiding all apps |
 | `appRestoreInterval` | 0.15 s | Delay between showing two apps again after sign-in |
 | `fadeToBlack` | 1.2 s | Duration of the fade to black |
-| `sleepDelay` | 2.5 s | Time on black before the Mac goes to sleep by itself |
+| `sleepDelay` | 2.5 s | Only with `sleepWhenOff`: time on black before the Mac goes to sleep |
 | `restartBlack` | 2.5 s | Fake restart: time on black before the boot animation |
 | `blackBeforeLogo` | 1.8 s | Black after waking, before the logo appears |
 | `progressKeyframes` | 12.6 s | Progress bar curve as (time, progress) pairs, smoothly interpolated in between |
@@ -213,12 +213,12 @@ The arguments are width, height (in points) and progress (0 to 1).
 
 ## Testing
 
-Because the app locks the screen and puts the Mac to sleep, there are no automated tests. Please go through this checklist by hand.
+Because the app takes over and locks the screen, there are no automated tests. Please go through this checklist by hand.
 
 > ⚠️ **Save your work before testing interception.** If PokerFace fails to catch the dialog, your Mac really shuts down.
 
 - [ ] **Test menu item:** the logo and progress bar appear *over* the lock screen, then the lock screen fades in.
-- [ ] **Fake Shutdown Now, lid:** activate, close the lid, open it. The boot animation appears and the desktop never flashes.
+- [ ] **Fake Shutdown Now, lid:** activate, close the lid, open it. The Mac really sleeps with the lid closed, so the real lock screen may show up before the boot animation. The desktop never flashes.
 - [ ] **Fake Shutdown Now:** activate, move the mouse and press keys (nothing happens), then press Escape: boot animation, then lock screen.
 - [ ] **Apple menu → Shut Down… → click "Shut Down"** while intercepting: apps vanish, black, backlights off.
 - [ ] **Apple menu → Restart… → press Return** while intercepting: apps vanish, black, boot animation right away.
@@ -249,7 +249,7 @@ A careful observer can tell the difference from a real shutdown and boot:
 | Desktop icons during shutdown | Disappear | Stay until the screen is black |
 | Holding the power button for 10 s | Mac starts | Forces a real shutdown, unsaved work is lost |
 | Keyboard backlight | Off while booting | Kept off while black and during the boot animation, may flash briefly on wake |
-| Battery | No drain | Sleep uses very little power |
+| Battery | No drain | The Mac stays awake behind the black screen and keeps using power |
 
 Not intercepted, these still really shut down or restart:
 
@@ -271,12 +271,12 @@ Also:
 |---|---|
 | The Mac really shut down while intercepting | Check System Settings → Privacy & Security → Accessibility. PokerFace must be listed and switched on. After a rebuild, remove it and add it again. Is your system language English or German? |
 | "Intercept" won't stay ticked | Accessibility access is missing. PokerFace shows a hint with a button to open the settings. |
-| Screen stays black and nothing happens | Hold Control + Option for 3 s. The next wake ends the mode at the latest. In an emergency, hold the power button for 10 s. |
+| Screen stays black and nothing happens | Hold Control + Option for 3 s. Or press Escape to start the fake boot. In an emergency, hold the power button for 10 s. |
 | Lock screen shows up instead of the animation | macOS doesn't allow windows above the lock screen. Please open an issue with your macOS version. |
 | Apps don't come back after signing in | "Reopen windows" was unticked in the dialog. Click the apps in the Dock or use Command + Tab. |
 | Sound stays muted | Press a volume key or go to System Settings → Sound. Apple events permission may have been denied: System Settings → Privacy & Security → Automation. |
 | "App is damaged" / won't open | Remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/PokerFace.app` |
-| Mac doesn't go to sleep | Something is preventing sleep (e.g. Amphetamine, a presentation, a running download). Just close the lid. |
+| Mac doesn't go to sleep while "off" | That's intended: it stays awake and only looks off. Set `Config.sleepWhenOff = true` for a real sleep. |
 | View the log | `log stream --predicate 'process == "PokerFace"'` |
 
 ## Under the hood
@@ -288,21 +288,23 @@ Also:
 3. **Cover window** (`CoverWindow`): a borderless black window per screen. It sits at level `CGShieldingWindowLevel() + 1`, which is above the lock screen. It's visible on all Spaces and has `canBecomeVisibleWithoutLogin = true`. The cursor is hidden system-wide with `CGDisplayHideCursor`, after enabling the private `SetsCursorInBackground` connection property, so it stays hidden while the lock screen is in front. The keyboard backlight is switched off through the private `KeyboardBrightnessClient` (CoreBrightness) and restored afterwards.
 4. **Kiosk mode:** while the screen is black, `NSApp.presentationOptions` hides the Dock and menu bar and blocks app switching, Force Quit, logging out and the Apple menu.
 5. **Sound:** `set volume output muted` via `NSAppleScript`. The previous state is remembered and restored at the end.
-6. **Sleep:** `/usr/bin/pmset sleepnow`. This needs no admin rights.
-7. **Wake:** `NSWorkspace.didWakeNotification` starts the boot animation, but only if the mode is armed.
+6. **Looking off:** the display brightness goes to 0 through the private DisplayServices framework, and a power assertion keeps the Mac awake. Only with `Config.sleepWhenOff = true` does it really sleep (`/usr/bin/pmset sleepnow`).
+7. **Switching on:** Escape starts the boot animation. So does `NSWorkspace.didWakeNotification`, if the Mac did sleep (e.g. lid closed) while pretending to be off.
 8. **Lock:** `SACLockScreenImmediate()` is loaded via `dlopen`/`dlsym`, so the real lock screen is guaranteed to be underneath the animation.
 9. **Boot animation** (`BootView`): the `applelogo` SF Symbol tinted white. The progress bar is interpolated between keyframes with smoothstep at 30 fps.
 10. **Reveal:** the window fades out and the real lock screen appears underneath.
 
 States: `idle → shuttingDown → armed → booting → idle`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
-The app icon is drawn by [`tools/make-icon.swift`](tools/make-icon.swift) using plain paths. SF Symbols may not be used in app icons.
+<img src="docs/screenshots/icon.png" alt="PokerFace app icon: a silver spade on a dark tile" width="128">
+
+The app icon, the silver spade from the logo, is drawn by [`tools/make-icon.swift`](tools/make-icon.swift) using plain paths. SF Symbols may not be used in app icons.
 
 ## Security and privacy
 
 - PokerFace **never asks for a password and never shows a fake login screen.** Signing in always happens on the real macOS lock screen.
 - It collects and sends no data, and it has no network access.
-- **Accessibility access** is only used while interception is on. The event tap only looks at where you click and whether a key is Return or Enter. Nothing is recorded. When interception is off, the tap is removed.
+- **Accessibility access** is used for two things: catching the shutdown dialog while interception is on, and bringing minimized windows back after you sign in. The event tap only looks at where you click and whether a key is Return or Enter. Nothing is recorded. When interception is off, the tap is removed.
 - Other keyboard monitoring is only active while the cover window is visible. It only reacts to Control + Option and Escape.
 - The cover window is **not a security boundary** and doesn't replace a screen lock. What protects the Mac is the real lock screen underneath.
 
@@ -316,6 +318,7 @@ The app icon is drawn by [`tools/make-icon.swift`](tools/make-icon.swift) using 
 │   └── make-icon.swift     # draws the app icon
 ├── docs/
 │   ├── ARCHITECTURE.md     # flow, states, design decisions
+│   ├── brand/              # logo, README banner, social preview image
 │   └── screenshots/        # images for this README
 ├── CHANGELOG.md
 ├── LICENSE
