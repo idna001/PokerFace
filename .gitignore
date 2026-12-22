@@ -3,6 +3,7 @@
 build/
 *.png
 !docs/screenshots/*.png
+!docs/brand/*.png
 
 # macOS
 .DS_Store

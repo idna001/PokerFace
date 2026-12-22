@@ -9,7 +9,9 @@ PokerFace is a single Swift file ([`main.swift`](../main.swift)) with no depende
 | `Config` | All timings, sizes and the progress bar curve |
 | `L10n` | Menu titles and alerts in English and German |
 | `Audio` | Mute and restore via `NSAppleScript` |
-| `System` | Lock the screen (`SACLockScreenImmediate`) and sleep (`pmset sleepnow`) |
+| `System` | Lock the screen (`SACLockScreenImmediate`) and optionally sleep (`pmset sleepnow`) |
+| `Prefs`, `LoginItem` | Saved settings and Open at Login (`SMAppService`) |
+| `Cursor`, `KeyboardBacklight`, `DisplayBrightness`, `StayAwake` | Make the Mac look off while it keeps running |
 | `AX` | Thin wrappers around the Accessibility C API |
 | `ShutdownInterceptor` | Event tap and polling that catch the real Shut Down / Restart dialog |
 | `BootView` | Draws black, the Apple logo and the progress bar. Hides the cursor and detects the corner double-click. |
@@ -19,7 +21,7 @@ PokerFace is a single Swift file ([`main.swift`](../main.swift)) with no depende
 ## State machine
 
 ```
-                fakePowerOff()          apps hidden               didWake / restart timer
+                fakePowerOff()          apps hidden          Escape / didWake / restart timer
    idle ─────────────────────▶ shuttingDown ─────────▶ armed ────────────────────────────▶ booting
     ▲                                                     │                                    │
     │                Ctrl+Opt 3 s (apps restored)          │                                    │
@@ -33,7 +35,7 @@ PokerFace is a single Swift file ([`main.swift`](../main.swift)) with no depende
 
 - **idle:** nothing active. The Mac behaves normally. Interception may be armed.
 - **shuttingDown:** apps are being hidden one by one.
-- **armed:** cover window black, kiosk mode on, sound muted. For Shut Down, `pmset sleepnow` runs after `fadeToBlack + sleepDelay`, and `didWakeNotification` triggers the animation. For Restart, the animation starts after `fadeToBlack + restartBlack`.
+- **armed:** cover window black, kiosk mode on, sound muted. For Shut Down, the display brightness goes to 0 after `fadeToBlack + backlightOffDelay` and the Mac stays awake until Escape triggers the animation. (With `Config.sleepWhenOff`, `pmset sleepnow` runs instead and `didWakeNotification` triggers it.) For Restart, the animation starts after `fadeToBlack + restartBlack`.
 - **booting:** lock, logo, progress bar, black, reveal. The Escape monitor and the corner double-click are active.
 
 Every delayed step (`asyncAfter`, timers) checks the current state before running. Cancelling in the middle therefore never cleans up twice.
@@ -64,10 +66,10 @@ The tap only does AX hit-testing while such a dialog is visible, so normal click
 ## Timeline (Shut Down)
 
 ```
-t=0        click "Shut Down"     dialog cancelled, apps hidden (≤ 2 s)
-+0.4 s                           fade to black (1.2 s)
-+2.5 s     pmset sleepnow        ── asleep ──
-           didWake               lockScreen(), windows to the front
+t=0        click "Shut Down"     dialog cancelled, apps hidden (≤ 6 s)
++1.5 s                           fade to black (2.5 s)
++0.8 s     brightness 0          ── looks off, stays awake ──
+           Escape                lockScreen(), windows to the front
 +1.8 s                           logo appears
 +0.6 s                           progress bar appears
 +12.6 s                          bar full, held for 0.7 s
@@ -92,23 +94,26 @@ A replica login screen would have to accept a password. That would be a security
 ### Window level above `CGShieldingWindowLevel`
 The macOS lock screen sits at the shielding level (`CGShieldingWindowLevel()`, 2147483628 on macOS 26). The cover window sits one level above it (2147483629), which is still below the cursor level (2147483630). That's the only way for the animation to be visible over a lock that is already active, for example when macOS locked itself when going to sleep.
 
-### Real sleep instead of preventing sleep
-The Mac really sleeps. That way the lid, keys and power button behave like on a Mac that is off: any of them "starts" it. Power usage stays minimal.
+### Staying awake instead of real sleep
+Earlier versions put the Mac to sleep. With "Require password immediately", macOS then locks at once, and any key or mouse move showed the real lock screen before the boot animation. Now the Mac stays awake behind the cover with display and keyboard backlight at 0, and only Escape "starts" it. The price is power usage. `Config.sleepWhenOff = true` brings the old behavior back.
 
 ### No `sudo`
-Sleeping, hiding apps and locking all work without admin rights. Only Accessibility access is needed, and only for interception.
+Sleeping, hiding apps and locking all work without admin rights. Only Accessibility access is needed, for interception and for restoring minimized windows.
 
 ### Skipping during the animation
 While the lock screen is active, key presses often don't reach the app because of *Secure Input*. That's why there is a corner double-click in addition to pressing Escape twice. Mouse events go to the topmost window under the cursor.
 
-### One-shot
-After every run or cancel, the state is back to `idle` and interception is off (`Config.interceptOnce`). No system setting is left changed. Only the sound is set back to its previous state.
+### Staying armed
+After every run or cancel, the state is back to `idle`, and interception stays on until it is switched off (`Config.interceptOnce = true` makes it one-shot). Sound, display brightness and keyboard backlight are set back to their previous state.
 
 ## Private and undocumented APIs
 
 | What | Source | Purpose | If it changes |
 |---|---|---|---|
 | `SACLockScreenImmediate` | `/System/Library/PrivateFrameworks/login.framework` | Lock the screen immediately | Logs a message, doesn't lock |
+| `KeyboardBrightnessClient` | CoreBrightness private framework | Keyboard backlight off | Backlight stays on |
+| `DisplayServicesSetBrightness` | DisplayServices private framework | Display brightness to 0 | Black screen glows faintly |
+| `CGSSetConnectionProperty` | CoreGraphics | Hide the cursor in the background | Cursor may show on the black screen |
 | `com.apple.screenIsUnlocked` | distributed notification | Know when to show apps again | Apps stay hidden until clicked |
 | `loginwindow` dialog layout | Accessibility tree | Find the Shut Down / Restart / Cancel buttons and the checkbox | Dialog isn't caught, macOS really shuts down |
 
@@ -116,4 +121,4 @@ These can change with any macOS update. A replacement for locking using public A
 
 ## App icon
 
-`tools/make-icon.swift` draws an ace of spades on green felt into a 1024 × 1024 space using `NSBezierPath`: a rounded square with drop shadow, a felt gradient with a soft highlight, and a tilted card whose spade is built from a pointed top, two circular lobes and a flared stem. It renders every size for an `.iconset`, which `build.sh` packs into `AppIcon.icns` with `iconutil`.
+`tools/make-icon.swift` draws the silver spade from the logo (`docs/brand/logo.svg`) on a dark tile into a 1024 × 1024 space using `NSBezierPath`. The spade uses the logo's own path data and gradient. It renders every size for an `.iconset`, which `build.sh` packs into `AppIcon.icns` with `iconutil`.

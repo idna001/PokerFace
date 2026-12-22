@@ -1,4 +1,4 @@
-// Draws the PokerFace app icon: an ace of spades on green poker felt.
+// Draws the PokerFace app icon: the silver spade from the logo on a dark tile.
 // Everything is drawn with plain paths, no SF Symbols (those may not be used in app icons).
 //
 //   make-icon <output.iconset> [preview.png]
@@ -7,43 +7,46 @@
 
 import AppKit
 
-/// A spade made of two lobes, a pointed top and a flared stem.
-/// Drawn in a unit box roughly from y = -0.62 to 0.95, centred on x = 0.
-func spade(center: CGPoint, height: CGFloat) -> [NSBezierPath] {
-    let s = height / 1.57
-    let dy = -0.165 // vertical centre of the unit shape
-    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: center.x + x * s, y: center.y + (y + dy) * s) }
-
-    let top = NSBezierPath()
-    top.move(to: p(0, 0.95))
-    top.curve(to: p(0.585, 0.0), controlPoint1: p(0.16, 0.72), controlPoint2: p(0.585, 0.46))
-    top.line(to: p(-0.585, 0.0))
-    top.curve(to: p(0, 0.95), controlPoint1: p(-0.585, 0.46), controlPoint2: p(-0.16, 0.72))
-    top.close()
-
-    let r = 0.295 * s
-    let left = NSBezierPath(ovalIn: NSRect(x: p(-0.29, -0.03).x - r, y: p(-0.29, -0.03).y - r, width: 2 * r, height: 2 * r))
-    let right = NSBezierPath(ovalIn: NSRect(x: p(0.29, -0.03).x - r, y: p(0.29, -0.03).y - r, width: 2 * r, height: 2 * r))
-
-    let stem = NSBezierPath()
-    stem.move(to: p(-0.07, -0.05))
-    stem.curve(to: p(-0.25, -0.62), controlPoint1: p(-0.07, -0.38), controlPoint2: p(-0.15, -0.58))
-    stem.line(to: p(0.25, -0.62))
-    stem.curve(to: p(0.07, -0.05), controlPoint1: p(0.15, -0.58), controlPoint2: p(0.07, -0.38))
-    stem.close()
-
-    return [top, left, right, stem]
-}
-
-func fillSpade(center: CGPoint, height: CGFloat, color: NSColor) {
-    color.setFill()
-    spade(center: center, height: height).forEach { $0.fill() }
+/// The spade from the PokerFace logo (docs/brand/logo.svg), same path data, y axis flipped.
+func logoSpade(center: CGPoint, height: CGFloat) -> NSBezierPath {
+    // The path spans roughly x 6…94 and y 2.5…97.6 in the logo's own units.
+    let s = height / 95.1
+    var current = CGPoint.zero
+    func map(_ q: CGPoint) -> CGPoint { CGPoint(x: center.x + (q.x - 49.85) * s, y: center.y - (q.y - 50.05) * s) }
+    let path = NSBezierPath()
+    func line(_ dx: CGFloat, _ dy: CGFloat) {
+        current = CGPoint(x: current.x + dx, y: current.y + dy)
+        path.line(to: map(current))
+    }
+    func curve(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+        let from = current
+        current = CGPoint(x: from.x + x, y: from.y + y)
+        path.curve(to: map(current), controlPoint1: map(CGPoint(x: from.x + x1, y: from.y + y1)),
+                   controlPoint2: map(CGPoint(x: from.x + x2, y: from.y + y2)))
+    }
+    current = CGPoint(x: 86.8, y: 37.6)
+    path.move(to: map(current))
+    line(-34, -34)
+    curve(-1.5, -1.5, -4, -1.5, -5.6, 0)
+    line(-34.3, 34.4)
+    curve(-9.1, 9.1, -9.1, 24.1, 0, 33.2)
+    curve(4.6, 4.6, 10.6, 6.9, 16.6, 6.9)
+    curve(4.4, 0, 8.8, -1.3, 12.7, -3.7)
+    line(-8.7, 19.4)
+    curve(-0.8, 1.8, 0.5, 3.7, 2.4, 3.7)
+    line(28.1, 0)
+    curve(1.9, 0, 3.2, -2, 2.4, -3.7)
+    line(-8.7, -19.5)
+    curve(3.9, 2.5, 8.3, 3.8, 12.8, 3.8)
+    curve(6.2, 0, 12.4, -2.4, 17, -7.3)
+    path.curve(to: map(CGPoint(x: 86.8, y: 37.6)), controlPoint1: map(CGPoint(x: 96.4, y: 61.5)),
+               controlPoint2: map(CGPoint(x: 95.9, y: 46.7)))
+    path.close()
+    return path
 }
 
 /// Draws the icon into a 1024 × 1024 coordinate space.
 func drawIcon() {
-    let ink = NSColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
-
     // Rounded-square base with the usual macOS margin and drop shadow.
     let base = NSRect(x: 100, y: 100, width: 824, height: 824)
     let basePath = NSBezierPath(roundedRect: base, xRadius: 185, yRadius: 185)
@@ -57,62 +60,20 @@ func drawIcon() {
     basePath.fill()
     NSGraphicsContext.restoreGraphicsState()
 
-    // Poker felt: green gradient plus a soft light from above.
-    NSGraphicsContext.saveGraphicsState()
-    basePath.addClip()
-    NSGradient(colors: [NSColor(red: 0.13, green: 0.55, blue: 0.33, alpha: 1),
-                        NSColor(red: 0.03, green: 0.28, blue: 0.16, alpha: 1)])!
-        .draw(in: base, angle: -90)
-    NSGradient(colors: [NSColor.white.withAlphaComponent(0.16), NSColor.white.withAlphaComponent(0)])!
-        .draw(fromCenter: CGPoint(x: 512, y: 760), radius: 0, toCenter: CGPoint(x: 512, y: 760), radius: 520, options: [])
-    NSGraphicsContext.restoreGraphicsState()
-    NSColor.white.withAlphaComponent(0.10).setStroke()
+    // A switched-off screen: near-black with a faint light from above.
+    NSGradient(colors: [NSColor(red: 0.20, green: 0.205, blue: 0.22, alpha: 1),
+                        NSColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 1)])!
+        .draw(in: basePath, angle: -90)
+    NSColor.white.withAlphaComponent(0.14).setStroke()
     let rim = NSBezierPath(roundedRect: base.insetBy(dx: 3, dy: 3), xRadius: 182, yRadius: 182)
     rim.lineWidth = 6
     rim.stroke()
 
-    // The card, slightly tilted.
-    NSGraphicsContext.saveGraphicsState()
-    let transform = NSAffineTransform()
-    transform.translateX(by: 512, yBy: 505)
-    transform.rotate(byDegrees: -8)
-    transform.concat()
-
-    let card = NSRect(x: -205, y: -285, width: 410, height: 570)
-    let cardPath = NSBezierPath(roundedRect: card, xRadius: 42, yRadius: 42)
-    NSGraphicsContext.saveGraphicsState()
-    let cardShadow = NSShadow()
-    cardShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
-    cardShadow.shadowBlurRadius = 34
-    cardShadow.shadowOffset = NSSize(width: 6, height: -16)
-    cardShadow.set()
-    NSColor(red: 0.985, green: 0.98, blue: 0.965, alpha: 1).setFill()
-    cardPath.fill()
-    NSGraphicsContext.restoreGraphicsState()
-    NSColor.black.withAlphaComponent(0.12).setStroke()
-    cardPath.lineWidth = 3
-    cardPath.stroke()
-
-    fillSpade(center: .zero, height: 300, color: ink)
-
-    // Corner indices: "A" with a small spade, top left and (rotated) bottom right.
-    let font = NSFont.systemFont(ofSize: 78, weight: .heavy)
-    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
-    for flip in [false, true] {
-        NSGraphicsContext.saveGraphicsState()
-        if flip {
-            let r = NSAffineTransform()
-            r.rotate(byDegrees: 180)
-            r.concat()
-        }
-        let a = NSAttributedString(string: "A", attributes: attrs)
-        let size = a.size()
-        let cx = card.minX + 62
-        a.draw(at: CGPoint(x: cx - size.width / 2, y: card.maxY - 30 - size.height))
-        fillSpade(center: CGPoint(x: cx, y: card.maxY - 140), height: 52, color: ink)
-        NSGraphicsContext.restoreGraphicsState()
-    }
-    NSGraphicsContext.restoreGraphicsState()
+    // The logo's silver: #616161 → #e6e7e8 → #616161, left to right.
+    let edge = NSColor(red: 0x61 / 255.0, green: 0x61 / 255.0, blue: 0x61 / 255.0, alpha: 1)
+    let shine = NSColor(red: 0xe6 / 255.0, green: 0xe7 / 255.0, blue: 0xe8 / 255.0, alpha: 1)
+    NSGradient(colors: [edge, shine, edge])!
+        .draw(in: logoSpade(center: CGPoint(x: 512, y: 512), height: 540), angle: 0)
 }
 
 func render(pixels: Int) -> NSBitmapImageRep {
