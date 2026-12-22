@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - PokerFace logo with the slogan "Bluffing is a feature.": README banner and a social preview image in `docs/brand/`.
+- README: step-by-step installation, update and uninstall instructions, and a contact section with a link to the IDNA One contact form.
 
 ### Changed
 - New app icon: the silver spade from the logo on a dark tile, replacing the ace on green felt.

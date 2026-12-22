@@ -34,6 +34,7 @@ Interception stays armed until you switch it off, and even the menu bar icon can
 - [Under the hood](#under-the-hood)
 - [Security and privacy](#security-and-privacy)
 - [Project layout](#project-layout)
+- [Help and contact](#help-and-contact)
 - [Contributing](#contributing)
 - [License and trademarks](#license-and-trademarks)
 
@@ -78,23 +79,61 @@ Interception stays armed until you switch it off, and even the menu bar icon can
 
 ## Installation
 
-### Build from source
+There is no ready-made download yet. You build PokerFace yourself with a few Terminal commands.
+
+### Step by step
+
+**1. Install Apple's Command Line Tools** (skip this if you have Xcode). A window opens, confirm it and wait until it's done.
+
+```bash
+xcode-select --install
+```
+
+**2. Download the source code.**
 
 ```bash
 git clone https://github.com/idna001/PokerFace.git
 ```
 
+**3. Build the app.**
+
 ```bash
 cd PokerFace && ./build.sh
 ```
+
+**4. Copy it to your Applications folder.**
 
 ```bash
 ditto PokerFace.app /Applications/PokerFace.app
 ```
 
+**5. Start it.** A spade ♤ appears in the menu bar.
+
 ```bash
 open /Applications/PokerFace.app
 ```
+
+**6. Allow Accessibility access.** Click ♤ → **Intercept Shut Down & Restart**. macOS asks for permission: switch PokerFace on under **System Settings → Privacy & Security → Accessibility**, then click the menu item again. The spade is now filled ♠︎ and PokerFace is armed.
+
+**7. Try it safely first.** ♤ → **Test: Boot Animation over Lock Screen** shows the fake boot without the shutdown part. Read [Cancelling](#cancelling) before your first real bluff, so you know the way out.
+
+Something not working? See [Troubleshooting](#troubleshooting) or [get in touch](#help-and-contact).
+
+### Update
+
+Quit PokerFace (♤ → **Quit PokerFace**), then run this in the `PokerFace` folder:
+
+```bash
+git pull && ./build.sh && ditto PokerFace.app /Applications/PokerFace.app && open /Applications/PokerFace.app
+```
+
+After an update, macOS usually wants the Accessibility permission again: remove PokerFace from the list and add it back.
+
+### Uninstall
+
+Switch off ♤ → **Open at Login**, quit PokerFace and move it from Applications to the Trash. Then remove it from the Accessibility list.
+
+### What the build script does
 
 `build.sh` draws the app icon ([`tools/make-icon.swift`](tools/make-icon.swift)), compiles `main.swift` with `swiftc`, creates the app bundle including its `Info.plist`, and signs it ad hoc (`codesign --sign -`). No Xcode project is needed.
 
@@ -104,7 +143,7 @@ PokerFace adds itself to the login items the first time it starts (♤ → **Ope
 
 ### Other Macs
 
-Copy `PokerFace.app` to the other Mac and put it in `/Applications`. If you transfer it via AirDrop, mail or a download, macOS marks it as quarantined. In that case, open it the first time with right-click → **Open**.
+Copy `PokerFace.app` to the other Mac and put it in `/Applications`. If you transfer it via AirDrop, mail or a download, macOS marks it as quarantined. In that case, try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. (On macOS 14 and earlier, right-click → **Open** also works.)
 
 ## Usage
 
@@ -324,6 +363,14 @@ The app icon, the silver spade from the logo, is drawn by [`tools/make-icon.swif
 ├── LICENSE
 └── README.md
 ```
+
+## Help and contact
+
+Something doesn't work, looks wrong, or you have an idea? I'm happy to hear from you:
+
+**[Write to me via the IDNA One contact form](https://idna-one.de/en/contact)** ([auf Deutsch](https://idna-one.de/de/contact))
+
+It helps if you include your Mac model, macOS version, system language and what you did right before the problem. If you use GitHub, you can also [open an issue](https://github.com/idna001/PokerFace/issues).
 
 ## Contributing
 
