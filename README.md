@@ -6,13 +6,15 @@
 
 **Your Mac never shows its hand.**
 
-PokerFace is a tiny menu bar app for macOS that fakes a shutdown. Arm it, then use the normal **Apple menu → Shut Down…** and confirm the real macOS dialog. Instead of powering off, your apps disappear one by one, the screen goes black and dark, and mouse and keyboard do nothing. When someone presses Escape, PokerFace plays a fake boot: Apple logo, progress bar, then the login screen. In reality the Mac never stopped running. Once you sign in, every app and window comes back exactly where you left it.
+PokerFace is a tiny menu bar app for macOS that fakes a shutdown. Arm it, then use the normal **Apple menu → Shut Down…** and confirm the real macOS dialog. Instead of powering off, your apps disappear one by one, the screen goes black and dark, and mouse and keyboard do nothing. When someone presses Escape, PokerFace plays a fake boot: logo, progress bar, then the login screen. In reality the Mac never stopped running. Once you sign in, every app and window comes back exactly where you left it.
 
-Interception stays armed until you switch it off, and even the menu bar icon can be hidden.
+Interception stays armed until you switch it off, and even the menu bar icon can be hidden. PokerFace is free and open source under the [MIT License](LICENSE).
 
 <p align="center">
-  <img src="docs/screenshots/boot-screen.png" alt="Fake boot screen with Apple logo and progress bar" width="640">
+  <img src="docs/screenshots/boot-screen.png" alt="Fake boot screen with a silver spade as its own image and a progress bar" width="640">
 </p>
+
+<p align="center"><em>The fake boot screen with <a href="docs/brand/spade.svg">your own image</a>. By default it shows the logo that macOS itself provides.</em></p>
 
 > **Status: testing phase.** PokerFace has not been tried on many machines yet. See [Known limitations](#known-limitations) and [Testing](#testing).
 
@@ -58,7 +60,7 @@ Interception stays armed until you switch it off, and even the menu bar icon can
        └── Restart: stays black for a moment
                │
                ▼
- Black (~1.8 s) → Apple logo + progress bar (~13 s, stalls realistically)
+ Black (~1.8 s) → logo or own image + progress bar (~13 s, stalls realistically)
        │
        ▼
  Black (~1 s) → the real macOS lock screen fades in
@@ -79,9 +81,16 @@ Interception stays armed until you switch it off, and even the menu bar icon can
 
 ## Installation
 
-You build PokerFace yourself with a few Terminal commands. Later versions install from inside the app, see [Update](#update).
+Download the finished app or build it yourself. Later versions install from inside the app, see [Update](#update).
 
-### Step by step
+### Download
+
+1. Download `PokerFace.zip` from the [latest release](https://github.com/idna001/PokerFace/releases/latest) and unpack it.
+2. Move `PokerFace.app` to your Applications folder and open it.
+3. macOS blocks it the first time, because PokerFace is not notarized by Apple. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+4. Continue with step 6 below.
+
+### Build it yourself
 
 **1. Install Apple's Command Line Tools** (skip this if you have Xcode). A window opens, confirm it and wait until it's done.
 
@@ -158,6 +167,7 @@ Once running, a spade appears in the menu bar. It's an outline (♤) normally an
 | **Fake Shutdown Now** | Starts the fake shutdown right away. |
 | **Intercept Shut Down & Restart** | Arms PokerFace for the Apple menu (see below). Shows a checkmark while armed. |
 | **Test: Boot Animation over Lock Screen** | Locks the Mac right away and plays the boot animation, without sleeping. Good for trying it out. |
+| **Boot Image** | What the fake boot screen shows: the Apple logo from macOS (default) or your own image, see [Boot image](#boot-image). |
 | **Open at Login** | Starts PokerFace when you sign in. On by default, switch it off here. |
 | **Hide Menu Bar Icon** | Hides the spade. PokerFace keeps running. Open PokerFace again (Applications, Spotlight) or `pokerface://show` to bring it back. |
 | **Check for Updates…** | Looks for a new version on GitHub. Turns into **Install Update …** when there is one. |
@@ -167,6 +177,10 @@ Once running, a spade appears in the menu bar. It's an outline (♤) normally an
 The menu is in German when German is your Mac's preferred language, otherwise in English.
 
 The first time PokerFace mutes the sound, macOS may ask whether it may send Apple events. That is only used for the volume.
+
+### Boot image
+
+By default, the fake boot screen shows the logo that macOS itself provides. To use your own picture, choose ♤ → **Boot Image** → **Own Image…**. PNG, SVG, PDF and other common formats work. The screen is black, so a transparent background looks best. PokerFace keeps a copy, so you can move or delete the original. **Apple Logo (from macOS)** switches back.
 
 ## Intercepting Shut Down and Restart
 
@@ -256,7 +270,7 @@ You can render the boot screen to a PNG without locking anything:
 ./PokerFace.app/Contents/MacOS/PokerFace --render preview.png 1470 956 0.45
 ```
 
-The arguments are width, height (in points) and progress (0 to 1).
+The arguments are width, height (in points) and progress (0 to 1). Add a file as the last argument to preview your own image.
 
 ## Testing
 
@@ -279,6 +293,7 @@ Because the app takes over and locks the screen, there are no automated tests. P
 - [ ] **Stays armed:** after one run, Apple menu → Shut Down… is intercepted again.
 - [ ] **Sound:** if sound was on before, it's on afterwards. If it was muted, it stays muted.
 - [ ] **External display:** every screen is covered.
+- [ ] **Boot image:** choose your own image, run the test, switch back to the Apple logo.
 - [ ] **Update:** an older version offers the new one, installs it, starts again and asks for Accessibility access if it was armed.
 
 The update check, download and swap can be tested without UI and without GitHub: build with `SWIFT_FLAGS="-D UPDATE_TEST"`, serve a release JSON on `127.0.0.1`, set `POKERFACE_FEED` to its URL and start the app binary with `--update-test`. Normal builds don't contain this switch.
@@ -341,7 +356,7 @@ Also:
 6. **Looking off:** the display brightness goes to 0 through the private DisplayServices framework, and a power assertion keeps the Mac awake. Only with `Config.sleepWhenOff = true` does it really sleep (`/usr/bin/pmset sleepnow`).
 7. **Switching on:** Escape starts the boot animation. So does `NSWorkspace.didWakeNotification`, if the Mac did sleep (e.g. lid closed) while pretending to be off.
 8. **Lock:** `SACLockScreenImmediate()` is loaded via `dlopen`/`dlsym`, so the real lock screen is guaranteed to be underneath the animation.
-9. **Boot animation** (`BootView`): the `applelogo` SF Symbol tinted white. The progress bar is interpolated between keyframes with smoothstep at 30 fps.
+9. **Boot animation** (`BootView`): the system's `applelogo` SF Symbol tinted white, or your own image (a copy in `~/Library/Application Support/PokerFace/boot-image`). The progress bar is interpolated between keyframes with smoothstep at 30 fps.
 10. **Reveal:** the window fades out and the real lock screen appears underneath.
 
 States: `idle → shuttingDown → armed → booting → idle`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
@@ -404,10 +419,10 @@ Pull requests and issues are welcome. For visual changes, please include before/
 1. Raise `VERSION` and `BUILD_NUMBER` in `build.sh`, add an entry to `CHANGELOG.md` and merge to `main`.
 2. Run `tools/release.sh` on `main`. It builds the app and publishes it as a GitHub release (needs the [GitHub CLI](https://cli.github.com)).
 
-Installed copies find it within a day. The repository has to be public for that.
+Installed copies find it within a day.
 
 ## License and trademarks
 
-The source code is released under the [MIT License](LICENSE).
+PokerFace is open source under the [MIT License](LICENSE): you may use, change and share it, also commercially, as long as the copyright and license notice stays with it. It comes without any warranty.
 
-Apple, the Apple logo and macOS are trademarks of Apple Inc. This project is not affiliated with or endorsed by Apple. The logo on the boot screen is drawn at runtime from the system's `applelogo` SF Symbol and is **not** included in this repository. The SF Symbols license only allows limited use of symbols that depict Apple marks. Before publishing, check whether this use is acceptable, or make the logo optional or replaceable.
+Apple, the Apple logo and macOS are trademarks of Apple Inc. This project is not affiliated with or endorsed by Apple. The MIT License does not cover Apple's trademarks. PokerFace ships no Apple logo: the default boot screen shows the `applelogo` SF Symbol that is already part of macOS, drawn on your own Mac at runtime. Apple only allows limited use of symbols that depict its marks. If you build on PokerFace, check whether your use is acceptable, or use your own [boot image](#boot-image).

@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "${0:A:h}"
 
-VERSION=1.5.0
-BUILD_NUMBER=7
+VERSION=1.6.0
+BUILD_NUMBER=8
 
 APP=PokerFace.app
 BUILD=build
