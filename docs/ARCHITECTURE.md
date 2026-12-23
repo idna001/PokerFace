@@ -14,7 +14,7 @@ PokerFace is two Swift files ([`main.swift`](../main.swift) for the app, [`Updat
 | `Cursor`, `KeyboardBacklight`, `DisplayBrightness`, `StayAwake` | Make the Mac look off while it keeps running |
 | `AX` | Thin wrappers around the Accessibility C API |
 | `ShutdownInterceptor` | Event tap and polling that catch the real Shut Down / Restart dialog |
-| `BootView` | Draws black, the Apple logo and the progress bar. Hides the cursor and detects the corner double-click. |
+| `BootView` | Draws black, the system's Apple logo or the user's own image (`BootImage`), and the progress bar. Hides the cursor and detects the corner double-click. |
 | `CoverWindow` | Borderless window per screen, above the lock screen |
 | `AppDelegate` | Menu bar item, URL scheme, state machine, hiding and restoring apps, event monitors |
 

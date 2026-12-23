@@ -4,6 +4,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.0] – 2026-12-23
+
+### Added
+- **Boot Image** menu: show your own picture on the fake boot screen instead of the Apple logo. The default is still the logo macOS provides.
+- README: download instructions for the finished app.
+
+### Changed
+- PokerFace is now public as open source under the MIT License.
+- The README screenshot shows the PokerFace spade, so the repository no longer shows the Apple logo in its images.
+
 ## [1.5.0] – 2026-12-23
 
 ### Added

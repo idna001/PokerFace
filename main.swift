@@ -12,7 +12,7 @@
 //   2. Shut down: the Mac stays awake behind the black screen with display and keyboard
 //      backlight at zero. Mouse and keys do nothing; only Escape "switches it on".
 //      Restart: it "boots" again right away.
-//   3. Then: black → Apple logo with progress bar → the real lock screen.
+//   3. Then: black → Apple logo (or your own image) with progress bar → the real lock screen.
 //   4. After you sign in, the apps come back (if "Reopen windows" was ticked).
 //
 // Cancel while the screen is black:
@@ -26,6 +26,7 @@ import AppKit
 import ApplicationServices
 import IOKit.pwr_mgt
 import ServiceManagement
+import UniformTypeIdentifiers
 
 // MARK: - Settings
 
@@ -109,6 +110,16 @@ enum L10n {
         "PokerFace läuft im Hintergrund weiter. Um das Symbol wieder einzublenden, öffne PokerFace erneut (über Programme oder Spotlight) oder rufe pokerface://show auf.")
     static let hide = t("Hide", "Ausblenden")
     static let openAtLogin = t("Open at Login", "Beim Anmelden öffnen")
+
+    static let bootImage = t("Boot Image", "Startbild")
+    static let systemLogo = t("Apple Logo (from macOS)", "Apple-Logo (aus macOS)")
+    static let ownImage = t("Own Image…", "Eigenes Bild …")
+    static let use = t("Use", "Verwenden")
+    static let chooseImage = t("Choose a picture for the fake boot screen. It appears on black, so a transparent background looks best.",
+                               "Wähle ein Bild für den falschen Startbildschirm. Es erscheint auf Schwarz, am besten passt ein transparenter Hintergrund.")
+    static let imageFailed = t("This picture can't be used", "Dieses Bild kann nicht verwendet werden")
+    static let imageFailedText = t("Please choose another file, for example a PNG, SVG or PDF. The current boot image stays as it is.",
+                                   "Bitte wähle eine andere Datei, zum Beispiel PNG, SVG oder PDF. Das bisherige Startbild bleibt unverändert.")
 
     static let checkForUpdates = t("Check for Updates…", "Nach Updates suchen …")
     static let autoCheckUpdates = t("Check for Updates Automatically", "Automatisch nach Updates suchen")
@@ -630,6 +641,32 @@ final class ShutdownInterceptor {
 
 // MARK: - Boot screen
 
+/// Optional picture for the boot screen instead of the system logo. Stored as a copy, so the
+/// original may be moved or deleted.
+enum BootImage {
+    static var file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("PokerFace/boot-image")
+
+    static var isSet: Bool { FileManager.default.fileExists(atPath: file.path) }
+    static var custom: NSImage? { (try? Data(contentsOf: file)).flatMap(NSImage.init(data:)) }
+
+    /// False if the file is not a readable picture; the current choice then stays.
+    static func set(from source: URL) -> Bool {
+        guard let data = try? Data(contentsOf: source), let image = NSImage(data: data), image.isValid,
+              image.size.width > 0, image.size.height > 0 else { return false }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch {
+            NSLog("PokerFace: saving the boot image failed: \(error)")
+            return false
+        }
+    }
+
+    static func reset() { try? FileManager.default.removeItem(at: file) }
+}
+
 final class BootView: NSView {
     var showLogo = false { didSet { needsDisplay = true } }
     var showBar = false { didSet { needsDisplay = true } }
@@ -640,7 +677,19 @@ final class BootView: NSView {
 
     private static let blankCursor = NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
 
-    private lazy var logo: NSImage? = {
+    private lazy var logo: NSImage? = customLogo ?? systemLogo
+
+    /// The user's own picture, in its own colors, scaled to fit where the logo sits.
+    private var customLogo: NSImage? {
+        guard let image = BootImage.custom, image.size.width > 0, image.size.height > 0 else { return nil }
+        let box = NSSize(width: bounds.width * 0.3, height: bounds.height * 0.13)
+        let scale = min(box.width / image.size.width, box.height / image.size.height)
+        image.size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        return image
+    }
+
+    /// Default: drawn from the system's own symbol. PokerFace ships no Apple logo.
+    private lazy var systemLogo: NSImage? = {
         let pointSize = bounds.height * 0.085
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
         guard let base = NSImage(systemSymbolName: "applelogo", accessibilityDescription: nil)?
@@ -723,6 +772,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var interceptItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var systemLogoItem: NSMenuItem!
+    private var ownImageItem: NSMenuItem!
     private var autoUpdateItem: NSMenuItem!
     private var updater: Updater!
     private let interceptor = ShutdownInterceptor()
@@ -753,6 +804,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         interceptItem.target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: L10n.testBoot, action: #selector(testBoot), keyEquivalent: "").target = self
+        let imageMenu = NSMenu()
+        systemLogoItem = imageMenu.addItem(withTitle: L10n.systemLogo, action: #selector(useSystemLogo), keyEquivalent: "")
+        systemLogoItem.target = self
+        ownImageItem = imageMenu.addItem(withTitle: L10n.ownImage, action: #selector(chooseBootImage), keyEquivalent: "")
+        ownImageItem.target = self
+        menu.addItem(withTitle: L10n.bootImage, action: nil, keyEquivalent: "").submenu = imageMenu
+        updateBootImageUI()
         menu.addItem(.separator())
         loginItem = menu.addItem(withTitle: L10n.openAtLogin, action: #selector(toggleLoginItem), keyEquivalent: "")
         loginItem.target = self
@@ -863,6 +921,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleLoginItem() {
         LoginItem.set(!LoginItem.isEnabled)
         loginItem.state = LoginItem.isEnabled ? .on : .off
+    }
+
+    // MARK: Boot image
+
+    @objc private func useSystemLogo() {
+        BootImage.reset()
+        updateBootImageUI()
+    }
+
+    @objc private func chooseBootImage() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image, .pdf]
+        panel.message = L10n.chooseImage
+        panel.prompt = L10n.use
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if BootImage.set(from: url) {
+            updateBootImageUI()
+        } else {
+            let alert = NSAlert()
+            alert.messageText = L10n.imageFailed
+            alert.informativeText = L10n.imageFailedText
+            alert.runModal()
+        }
+    }
+
+    private func updateBootImageUI() {
+        systemLogoItem.state = BootImage.isSet ? .off : .on
+        ownImageItem.state = BootImage.isSet ? .on : .off
     }
 
     // MARK: Menu bar icon
@@ -1212,13 +1299,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 // MARK: - PNG preview (only for checking the look)
-//   PokerFace --render out.png [width] [height] [progress]
+//   PokerFace --render out.png [width] [height] [progress] [own image]
 
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--render" {
     let args = CommandLine.arguments
     let w = args.count > 3 ? Double(args[3]) ?? 1470 : 1470
     let h = args.count > 4 ? Double(args[4]) ?? 956 : 956
     let p = args.count > 5 ? Double(args[5]) ?? 0.4 : 0.4
+    // Without an image: always the system logo, whatever is set in the app.
+    BootImage.file = URL(fileURLWithPath: args.count > 6 ? args[6] : "/dev/null/none")
     let view = BootView(frame: NSRect(x: 0, y: 0, width: w, height: h))
     view.showLogo = true; view.showBar = true; view.progress = p
     let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
