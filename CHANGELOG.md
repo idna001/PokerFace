@@ -4,6 +4,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.5.0] – 2026-12-23
+
+### Added
+- **Updates from inside the app:** PokerFace checks GitHub once a day, shows a notification when there is a new version, and after a click downloads, checks and installs it and starts again. Also in the menu (**Check for Updates…**, **Check for Updates Automatically**) and as `pokerface://update`.
+- After an update, PokerFace says when the Accessibility permission has to be given again, and arms itself as soon as it has it.
+- `tools/release.sh` publishes a version as a GitHub release.
+
+### Fixed
+- README: three default timings were still those from before 1.4.0.
+
 ## [1.4.1] – 2026-12-23
 
 ### Added

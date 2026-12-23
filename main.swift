@@ -78,6 +78,11 @@ enum Config {
     static let unminimizeDelay: TimeInterval = 0.6
     /// macOS shuts down by itself 60 s after the dialog appears. Take over just before that.
     static let autoConfirmAfter: TimeInterval = 57
+    /// Look for a new version on GitHub this long after PokerFace starts …
+    static let updateFirstCheck: TimeInterval = 20
+    /// … and then once a day. The tick only decides how soon a due check is noticed.
+    static let updateInterval: TimeInterval = 24 * 60 * 60
+    static let updateTick: TimeInterval = 30 * 60
 }
 
 // MARK: - Localization (English, German)
@@ -104,6 +109,47 @@ enum L10n {
         "PokerFace läuft im Hintergrund weiter. Um das Symbol wieder einzublenden, öffne PokerFace erneut (über Programme oder Spotlight) oder rufe pokerface://show auf.")
     static let hide = t("Hide", "Ausblenden")
     static let openAtLogin = t("Open at Login", "Beim Anmelden öffnen")
+
+    static let checkForUpdates = t("Check for Updates…", "Nach Updates suchen …")
+    static let autoCheckUpdates = t("Check for Updates Automatically", "Automatisch nach Updates suchen")
+    static func installUpdate(_ v: String) -> String { t("Install Update \(v)…", "Update \(v) installieren …") }
+    static let installing = t("Installing Update…", "Update wird installiert …")
+    static func updateTitle(_ v: String) -> String { t("PokerFace \(v) is available", "PokerFace \(v) ist verfügbar") }
+    static let updateClick = t("Click to install it.", "Zum Installieren klicken.")
+    static func updateText(_ v: String) -> String {
+        t("You have version \(v). PokerFace downloads the update from GitHub, replaces itself and starts again.",
+          "Du hast Version \(v). PokerFace lädt das Update von GitHub, ersetzt sich selbst und startet neu.")
+    }
+    static let installNow = t("Install and Restart PokerFace", "Installieren und PokerFace neu starten")
+    static let later = t("Later", "Später")
+    static let upToDate = t("PokerFace is up to date", "PokerFace ist aktuell")
+    static func upToDateText(_ v: String) -> String {
+        t("Version \(v) is the latest version.", "Version \(v) ist die neueste Version.")
+    }
+    static let updateFailed = t("The update didn't work", "Das Update hat nicht geklappt")
+    static func reason(_ error: Error) -> String {
+        switch error as? UpdateError {
+        case .noRelease: return t("There is no public release on GitHub yet.",
+                                  "Auf GitHub gibt es noch keine öffentliche Version.")
+        case .badRelease: return t("The release on GitHub is incomplete. Please try again later.",
+                                   "Die Version auf GitHub ist unvollständig. Bitte versuche es später erneut.")
+        case .checksum, .invalidApp: return t("The download is damaged and was not installed. Your current version stays as it is.",
+                                              "Der Download ist beschädigt und wurde nicht installiert. Deine bisherige Version bleibt unverändert.")
+        case .cannotReplace: return t("PokerFace may not replace itself here. Move it to the Applications folder and try again.",
+                                      "PokerFace darf sich an diesem Ort nicht ersetzen. Verschiebe es in den Ordner „Programme“ und versuche es erneut.")
+        case .network, nil: return t("GitHub can't be reached. Check your internet connection and try again.",
+                                     "GitHub ist nicht erreichbar. Prüfe deine Internetverbindung und versuche es erneut.")
+        }
+    }
+    static let relaunchFailed = t("Update installed", "Update installiert")
+    static let relaunchFailedText = t("PokerFace couldn't restart itself. Quit it and open it again to use the new version.",
+                                      "PokerFace konnte sich nicht selbst neu starten. Beende es und öffne es erneut, um die neue Version zu verwenden.")
+    static let accessAgainTitle = t("PokerFace was updated – please allow access again",
+                                    "PokerFace wurde aktualisiert – bitte Zugriff neu erlauben")
+    static let accessAgainText = t(
+        "macOS treats the new version as a new app. Until you allow PokerFace under Accessibility again, Shut Down and Restart are NOT intercepted and really shut down your Mac. Interception switches itself on as soon as you allow it.",
+        "macOS behandelt die neue Version wie eine neue App. Bis du PokerFace unter „Bedienungshilfen“ wieder erlaubst, werden Ausschalten und Neustart NICHT abgefangen und schalten den Mac wirklich aus. Sobald du es erlaubst, schaltet sich das Abfangen von selbst ein.")
+    static let continueButton = t("Continue", "Weiter")
 }
 
 // MARK: - Saved settings
@@ -123,6 +169,21 @@ enum Prefs {
     static var loginItemSetUp: Bool {
         get { defaults.bool(forKey: "loginItemSetUp") }
         set { defaults.set(newValue, forKey: "loginItemSetUp") }
+    }
+    /// On unless switched off in the menu.
+    static var autoCheckUpdates: Bool {
+        get { defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "autoCheckUpdates") }
+    }
+    /// The version that ran last, to notice an update (also a manual one).
+    static var lastRunVersion: String? {
+        get { defaults.string(forKey: "lastRunVersion") }
+        set { defaults.set(newValue, forKey: "lastRunVersion") }
+    }
+    /// The login item was on when an update restarted PokerFace.
+    static var restoreLoginItem: Bool {
+        get { defaults.bool(forKey: "restoreLoginItem") }
+        set { defaults.set(newValue, forKey: "restoreLoginItem") }
     }
 }
 
@@ -662,6 +723,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var interceptItem: NSMenuItem!
     private var loginItem: NSMenuItem!
+    private var autoUpdateItem: NSMenuItem!
+    private var updater: Updater!
     private let interceptor = ShutdownInterceptor()
     private var windows: [CoverWindow] = []
     private var wasMuted = false
@@ -694,6 +757,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         loginItem = menu.addItem(withTitle: L10n.openAtLogin, action: #selector(toggleLoginItem), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(withTitle: L10n.hideIcon, action: #selector(hideIconFromMenu), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        updater = Updater(item: menu.addItem(withTitle: "", action: nil, keyEquivalent: ""))
+        autoUpdateItem = menu.addItem(withTitle: L10n.autoCheckUpdates, action: #selector(toggleAutoUpdate), keyEquivalent: "")
+        autoUpdateItem.target = self
+        autoUpdateItem.state = Prefs.autoCheckUpdates ? .on : .off
+        menu.addItem(.separator())
         menu.addItem(withTitle: L10n.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
         statusItem.isVisible = !Prefs.hideMenuBarIcon
@@ -702,6 +771,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !Prefs.loginItemSetUp {
             LoginItem.set(true)
             Prefs.loginItemSetUp = true
+        }
+        if Prefs.restoreLoginItem {
+            if !LoginItem.isEnabled { LoginItem.set(true) }
+            Prefs.restoreLoginItem = false
         }
         loginItem.state = LoginItem.isEnabled ? .on : .off
 
@@ -721,11 +794,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(screenUnlocked), name: .init("com.apple.screenIsUnlocked"), object: nil)
+
+        updater.isIdle = { [weak self] in self?.phase == .idle }
+        updater.willRelaunch = {
+            Prefs.restoreLoginItem = LoginItem.isEnabled
+        }
+        updater.start()
+
+        let updated = Prefs.lastRunVersion != UpdateCore.currentVersion
+        Prefs.lastRunVersion = UpdateCore.currentVersion
+        if updated, Prefs.interceptArmed, !interceptor.isRunning {
+            DispatchQueue.main.async { self.askForAccessAgain() }
+        }
+    }
+
+    /// The Accessibility permission belongs to the exact build (ad hoc signature), so an update
+    /// loses it. Without a word, the next "Shut Down" would be a real one.
+    private func askForAccessAgain() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L10n.accessAgainTitle
+        alert.informativeText = L10n.accessAgainText
+        alert.addButton(withTitle: L10n.continueButton)
+        alert.runModal()
+        Task { @MainActor in
+            // Drop PokerFace's own stale entry, which looks switched on but no longer counts.
+            if let id = Bundle.main.bundleIdentifier {
+                await UpdateCore.run("/usr/bin/tccutil", ["reset", "Accessibility", id])
+            }
+            _ = ShutdownInterceptor.isTrusted(prompt: true)
+            while Prefs.interceptArmed, !interceptor.isRunning {
+                if ShutdownInterceptor.isTrusted(prompt: false), interceptor.start() { updateInterceptUI() }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    @MainActor @objc private func toggleAutoUpdate() {
+        Prefs.autoCheckUpdates.toggle()
+        autoUpdateItem.state = Prefs.autoCheckUpdates ? .on : .off
+        updater.checkInBackground()
     }
 
     /// pokerface://activate, pokerface://restart, pokerface://intercept, pokerface://test,
-    /// pokerface://show, pokerface://hide, pokerface://stop
-    @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+    /// pokerface://show, pokerface://hide, pokerface://stop, pokerface://update
+    @MainActor @objc private func handleURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
               let host = URL(string: s)?.host?.lowercased() else { return }
         switch host {
@@ -736,6 +849,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "test": testBoot()
         case "show", "einblenden": setIconHidden(false)
         case "hide", "ausblenden": setIconHidden(true)
+        case "update": updater.menuClicked()
         default: break
         }
     }
@@ -1112,6 +1226,28 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--render" {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[2]))
     exit(0)
 }
+
+#if UPDATE_TEST
+// Runs the real check and install without UI: PokerFace --update-test (feed: POKERFACE_FEED)
+if CommandLine.arguments.contains("--update-test") {
+    Task {
+        do {
+            if let release = try await UpdateCore.check() {
+                print("found \(release.version)")
+                try await UpdateCore.install(release)
+                print("installed")
+            } else {
+                print("up to date")
+            }
+            exit(0)
+        } catch {
+            print("error: \(error)")
+            exit(1)
+        }
+    }
+    RunLoop.main.run()
+}
+#endif
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
