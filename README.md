@@ -79,7 +79,7 @@ Interception stays armed until you switch it off, and even the menu bar icon can
 
 ## Installation
 
-There is no ready-made download yet. You build PokerFace yourself with a few Terminal commands.
+You build PokerFace yourself with a few Terminal commands. Later versions install from inside the app, see [Update](#update).
 
 ### Step by step
 
@@ -121,13 +121,17 @@ Something not working? See [Troubleshooting](#troubleshooting) or [get in touch]
 
 ### Update
 
-Quit PokerFace (♤ → **Quit PokerFace**), then run this in the `PokerFace` folder:
+PokerFace looks for a new version on GitHub shortly after it starts and then once a day. When there is one, you get a notification. Click it, or choose ♤ → **Install Update …**, and confirm. PokerFace downloads the new version, checks it, replaces itself and starts again. Nothing is installed without your click, and nothing pops up while your Mac pretends to be off.
+
+To look right away, choose ♤ → **Check for Updates…**. To stop the daily check, untick **Check for Updates Automatically**.
+
+**Accessibility after an update:** macOS treats every new version as a new app, so the permission has to be given again. If interception was on, PokerFace tells you, asks for the permission and arms itself again as soon as you allow it. **Until then, Shut Down really shuts down.**
+
+The updater came with version 1.5.0. To update an older version, or one you changed yourself, quit PokerFace and run this in the `PokerFace` folder:
 
 ```bash
 git pull && ./build.sh && ditto PokerFace.app /Applications/PokerFace.app && open /Applications/PokerFace.app
 ```
-
-After an update, macOS usually wants the Accessibility permission again: remove PokerFace from the list and add it back.
 
 ### Uninstall
 
@@ -135,7 +139,7 @@ Switch off ♤ → **Open at Login**, quit PokerFace and move it from Applicatio
 
 ### What the build script does
 
-`build.sh` draws the app icon ([`tools/make-icon.swift`](tools/make-icon.swift)), compiles `main.swift` with `swiftc`, creates the app bundle including its `Info.plist`, and signs it ad hoc (`codesign --sign -`). No Xcode project is needed.
+`build.sh` draws the app icon ([`tools/make-icon.swift`](tools/make-icon.swift)), compiles `main.swift` and `Updater.swift` with `swiftc`, creates the app bundle including its `Info.plist`, and signs it ad hoc (`codesign --sign -`). No Xcode project is needed.
 
 ### Launch at login
 
@@ -156,6 +160,8 @@ Once running, a spade appears in the menu bar. It's an outline (♤) normally an
 | **Test: Boot Animation over Lock Screen** | Locks the Mac right away and plays the boot animation, without sleeping. Good for trying it out. |
 | **Open at Login** | Starts PokerFace when you sign in. On by default, switch it off here. |
 | **Hide Menu Bar Icon** | Hides the spade. PokerFace keeps running. Open PokerFace again (Applications, Spotlight) or `pokerface://show` to bring it back. |
+| **Check for Updates…** | Looks for a new version on GitHub. Turns into **Install Update …** when there is one. |
+| **Check for Updates Automatically** | Checks once a day. On by default. |
 | **Quit PokerFace** | Quits the app. |
 
 The menu is in German when German is your Mac's preferred language, otherwise in English.
@@ -204,6 +210,7 @@ PokerFace registers the `pokerface://` URL scheme:
 | `pokerface://stop` | switches interception off |
 | `pokerface://hide` | hides the menu bar icon |
 | `pokerface://show` | shows the menu bar icon again |
+| `pokerface://update` | same as **Check for Updates…** |
 
 **Shortcuts app:** create a new shortcut and add the **Open URLs** action with one of these URLs. Tip: add a **Set Focus** action before it, so no notifications show up on the lock screen. A Mac that has just booted wouldn't have any.
 
@@ -219,10 +226,10 @@ All timings and sizes live at the top of [`main.swift`](main.swift) in `enum Con
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `appHideInterval` | 0.12 s | Delay between hiding two apps |
-| `maxHideDuration` | 2 s | Upper limit for hiding all apps |
+| `appHideInterval` | 0.4 s | Delay between hiding two apps |
+| `maxHideDuration` | 6 s | Upper limit for hiding all apps |
 | `appRestoreInterval` | 0.15 s | Delay between showing two apps again after sign-in |
-| `fadeToBlack` | 1.2 s | Duration of the fade to black |
+| `fadeToBlack` | 2.5 s | Duration of the fade to black |
 | `sleepDelay` | 2.5 s | Only with `sleepWhenOff`: time on black before the Mac goes to sleep |
 | `restartBlack` | 2.5 s | Fake restart: time on black before the boot animation |
 | `blackBeforeLogo` | 1.8 s | Black after waking, before the logo appears |
@@ -239,6 +246,7 @@ All timings and sizes live at the top of [`main.swift`](main.swift) in `enum Con
 | `darkEnforceInterval` | 0.5 s | How often cursor and keyboard backlight are forced off while black |
 | `unminimizeDelay` | 0.6 s | Wait after the apps reappear before minimized windows are restored |
 | `autoConfirmAfter` | 57 s | Take over before the dialog's 60-second countdown runs out |
+| `updateFirstCheck` / `updateInterval` | 20 s / 24 h | First update check after the start, and the time between checks |
 
 ### Preview without locking
 
@@ -271,6 +279,9 @@ Because the app takes over and locks the screen, there are no automated tests. P
 - [ ] **Stays armed:** after one run, Apple menu → Shut Down… is intercepted again.
 - [ ] **Sound:** if sound was on before, it's on afterwards. If it was muted, it stays muted.
 - [ ] **External display:** every screen is covered.
+- [ ] **Update:** an older version offers the new one, installs it, starts again and asks for Accessibility access if it was armed.
+
+The update check, download and swap can be tested without UI and without GitHub: build with `SWIFT_FLAGS="-D UPDATE_TEST"`, serve a release JSON on `127.0.0.1`, set `POKERFACE_FEED` to its URL and start the app binary with `--update-test`. Normal builds don't contain this switch.
 
 Please report results as an issue, including your Mac model, macOS version and system language.
 
@@ -320,7 +331,7 @@ Also:
 
 ## Under the hood
 
-[`main.swift`](main.swift) holds the whole app, AppKit only, no dependencies.
+[`main.swift`](main.swift) holds the app, [`Updater.swift`](Updater.swift) the updates. AppKit only, no dependencies.
 
 1. **Catching the dialog** (`ShutdownInterceptor`): while armed, a session event tap watches mouse clicks and the Return key. Every 0.5 s it also looks, via the Accessibility API, for a `loginwindow` window with a **Shut Down** or **Restart** button. If a click lands on such a button, Return is pressed in that dialog, or its countdown is about to end, the event is swallowed. PokerFace then reads the "Reopen windows" checkbox, presses the dialog's **Cancel** button, and starts its own fake.
 2. **Hiding apps:** `NSRunningApplication.hide()` for every regular app, one after another. The list is remembered, and after the `com.apple.screenIsUnlocked` notification the apps are shown again in reverse order.
@@ -342,7 +353,8 @@ The app icon, the silver spade from the logo, is drawn by [`tools/make-icon.swif
 ## Security and privacy
 
 - PokerFace **never asks for a password and never shows a fake login screen.** Signing in always happens on the real macOS lock screen.
-- It collects and sends no data, and it has no network access.
+- It collects no data. The only network access is the update check: it asks GitHub for the latest release, once a day if automatic checks are on. As with any request, GitHub sees your IP address.
+- **Updates** are only installed if they come from this repository's releases, match the SHA-256 checksum GitHub publishes, and contain PokerFace with an intact signature. The app is signed ad hoc, so this protects against damaged downloads, but not against someone who controls the GitHub account.
 - **Accessibility access** is used for two things: catching the shutdown dialog while interception is on, and bringing minimized windows back after you sign in. The event tap only looks at where you click and whether a key is Return or Enter. Nothing is recorded. When interception is off, the tap is removed.
 - Other keyboard monitoring is only active while the cover window is visible. It only reacts to Control + Option and Escape.
 - The cover window is **not a security boundary** and doesn't replace a screen lock. What protects the Mac is the real lock screen underneath.
@@ -351,10 +363,12 @@ The app icon, the silver spade from the logo, is drawn by [`tools/make-icon.swif
 
 ```
 .
-├── main.swift              # the whole app
+├── main.swift              # the app
+├── Updater.swift           # update check and installation
 ├── build.sh                # draws the icon, builds and signs PokerFace.app
 ├── tools/
-│   └── make-icon.swift     # draws the app icon
+│   ├── make-icon.swift     # draws the app icon
+│   └── release.sh          # publishes a new version on GitHub
 ├── docs/
 │   ├── ARCHITECTURE.md     # flow, states, design decisions
 │   ├── brand/              # logo, README banner, social preview image
@@ -384,6 +398,13 @@ Ideas and open items:
 - Proper code signing, so Accessibility access survives updates
 
 Pull requests and issues are welcome. For visual changes, please include before/after images (`--render` helps).
+
+### Releasing a new version
+
+1. Raise `VERSION` and `BUILD_NUMBER` in `build.sh`, add an entry to `CHANGELOG.md` and merge to `main`.
+2. Run `tools/release.sh` on `main`. It builds the app and publishes it as a GitHub release (needs the [GitHub CLI](https://cli.github.com)).
+
+Installed copies find it within a day. The repository has to be public for that.
 
 ## License and trademarks
 

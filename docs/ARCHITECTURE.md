@@ -1,6 +1,6 @@
 # Architecture
 
-PokerFace is a single Swift file ([`main.swift`](../main.swift)) with no dependencies besides AppKit and ApplicationServices. The app icon is drawn by a separate script ([`tools/make-icon.swift`](../tools/make-icon.swift)). This document describes the flow, the states and why some decisions were made the way they were.
+PokerFace is two Swift files ([`main.swift`](../main.swift) for the app, [`Updater.swift`](../Updater.swift) for updates) with no dependencies besides AppKit and ApplicationServices. The app icon is drawn by a separate script ([`tools/make-icon.swift`](../tools/make-icon.swift)). This document describes the flow, the states and why some decisions were made the way they were.
 
 ## Building blocks
 
@@ -122,3 +122,13 @@ These can change with any macOS update. A replacement for locking using public A
 ## App icon
 
 `tools/make-icon.swift` draws the silver spade from the logo (`docs/brand/logo.svg`) on a dark tile into a 1024 × 1024 space using `NSBezierPath`. The spade uses the logo's own path data and gradient. It renders every size for an `.iconset`, which `build.sh` packs into `AppIcon.icns` with `iconutil`.
+
+## Updates
+
+`Updater.swift` has two parts. `UpdateCore` checks, downloads, verifies and replaces without any UI. `Updater` owns the menu item, the notification and the dialogs.
+
+- **Source:** GitHub's `releases/latest` for this repository. The version is the tag (`v1.5.0`), the file is `PokerFace.zip`. Only plain, higher version numbers count as an update.
+- **Checks before the swap:** download URL belongs to this repository, SHA-256 equals the digest GitHub reports, same bundle identifier, expected version, intact code signature. If one fails, the installed app is not touched.
+- **Swap:** `FileManager.replaceItemAt` on the same volume, then the new version is opened and the old process quits.
+- **Never during a bluff:** checks, dialogs and the restart wait until the phase is `idle`.
+- **Accessibility:** the ad hoc signature makes each build a different app to macOS. On the first start of a new version that was armed but lost its permission, PokerFace removes its own stale entry with `tccutil`, asks again and arms itself once allowed.
